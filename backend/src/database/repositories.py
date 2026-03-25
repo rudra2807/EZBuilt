@@ -2,7 +2,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, update
 from sqlalchemy.orm import selectinload
 from typing import Optional, List
-from datetime import datetime
+from datetime import datetime, timezone
 import uuid
 
 from .models import User, AWSIntegration, IntegrationStatus, TerraformPlan, Deployment, DeploymentStatus
@@ -35,7 +35,7 @@ class UserRepository:
         await self.session.execute(
             update(User)
             .where(User.user_id == user_id)
-            .values(last_login=datetime.utcnow())
+            .values(last_login=datetime.now(timezone.utc))
         )
         await self.session.commit()
     
@@ -94,7 +94,7 @@ class AWSIntegrationRepository:
     ) -> None:
         values = {"status": status}
         if status == IntegrationStatus.CONNECTED:
-            values["verified_at"] = datetime.utcnow()
+            values["verified_at"] = datetime.now(timezone.utc)
         if role_arn:
             values["role_arn"] = role_arn
         if aws_account_id:
@@ -156,7 +156,7 @@ class TerraformPlanRepository:
         validation_output: Optional[str] = None
     ) -> bool:
         """Update plan status and validation results"""
-        values = {"status": status, "updated_at": datetime.utcnow()}
+        values = {"status": status, "updated_at": datetime.now(timezone.utc)}
         
         if s3_prefix is not None:
             values["s3_prefix"] = s3_prefix
@@ -272,7 +272,7 @@ class DeploymentRepository:
         
         values = {
             "status": status,
-            "updated_at": datetime.utcnow()
+            "updated_at": datetime.now(timezone.utc)
         }
         
         if output is not None:
@@ -287,7 +287,7 @@ class DeploymentRepository:
             DeploymentStatus.DESTROYED,
             DeploymentStatus.DESTROY_FAILED
         ]:
-            values["completed_at"] = datetime.utcnow()
+            values["completed_at"] = datetime.now(timezone.utc)
         
         await self.session.execute(
             update(Deployment)

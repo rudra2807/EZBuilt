@@ -9,6 +9,7 @@ from src.services.terraform_exec import validate_terraform
 from src.services.structure_requirements import generate_terraform_code, structure_requirements
 from src.services.terraform_store import get_terraform_plan_from_db
 from src.services.s3_service import upload_terraform_files, S3ServiceError
+from src.services.terraform_fix import fix_terraform_validation_errors
 from src.database.connection import get_db
 from src.database.repositories import TerraformPlanRepository
 from src.utilities.schemas import UpdateTerraformRequest, UserRequirements, ValidationResult
@@ -113,28 +114,100 @@ async def structure_requirements_endpoint(
             )
             raise HTTPException(status_code=500, detail=error_msg)
         
-        # Step 8: Validate using S3 download
+        # Step 8: Validate using S3 download (with retry logic)
         print(f"[API] Step 5: Validating Terraform from S3...")
-        try:
-            validation = validate_terraform_from_s3(
-                bucket=bucket,
-                s3_prefix=s3_prefix,
-                plan_id=plan_id
-            )
-            print(f"[API] Step 5 complete. Validation result: {validation.valid}")
-            
-            # Step 9-10: Update status based on validation
+        
+        max_fix_attempts = 2  # Maximum number of times to try fixing validation errors
+        validation = None
+        
+        for attempt in range(max_fix_attempts + 1):  # +1 for initial attempt
+            try:
+                validation = validate_terraform_from_s3(
+                    bucket=bucket,
+                    s3_prefix=s3_prefix,
+                    plan_id=plan_id
+                )
+                print(f"[API] Validation attempt {attempt + 1}: valid={validation.valid}")
+                
+                # If validation passed, break out of retry loop
+                if validation.valid:
+                    print(f"[API] Validation successful on attempt {attempt + 1}")
+                    break
+                
+                # If validation failed and we have retries left, try to fix
+                if attempt < max_fix_attempts:
+                    print(f"[API] Validation failed on attempt {attempt + 1}, attempting to fix errors...")
+                    print(f"[API] Validation errors:\n{validation.errors}")
+                    
+                    try:
+                        # Use LLM to fix the validation errors
+                        fixed_files = fix_terraform_validation_errors(
+                            terraform_files=tf_files,
+                            validation_errors=validation.errors,
+                            structured_requirements=structured_json,
+                            max_retries=1
+                        )
+                        
+                        print(f"[API] LLM generated fixes, re-uploading to S3...")
+                        
+                        # Update tf_files with fixed versions
+                        tf_files = fixed_files
+                        
+                        # Re-upload fixed files to S3 (increment version)
+                        new_version = attempt + 2  # v1 was initial, v2 is first fix, etc.
+                        s3_prefix = f"{request.user_id}/{plan_id}/v{new_version}/"
+                        
+                        upload_terraform_files(
+                            bucket=bucket,
+                            prefix=s3_prefix,
+                            files=fixed_files
+                        )
+                        
+                        # Update s3_prefix in database
+                        await repo.update_plan_status(
+                            plan_id=plan.id,
+                            status='generating',
+                            s3_prefix=s3_prefix
+                        )
+                        
+                        print(f"[API] Fixed files uploaded to {s3_prefix}, retrying validation...")
+                        
+                    except Exception as fix_error:
+                        print(f"[API] Failed to fix validation errors: {str(fix_error)}")
+                        # If fixing fails, break and use the last validation result
+                        break
+                else:
+                    # No more retries left
+                    print(f"[API] Validation failed after {max_fix_attempts + 1} attempts")
+                    break
+                    
+            except Exception as e:
+                error_msg = f"Validation attempt {attempt + 1} failed: {str(e)}"
+                logger.error(error_msg)
+                
+                # If this was the last attempt, raise the error
+                if attempt >= max_fix_attempts:
+                    await repo.update_plan_status(
+                        plan_id=plan.id,
+                        status='failed',
+                        validation_output=error_msg
+                    )
+                    raise HTTPException(status_code=500, detail=error_msg)
+                
+                # Otherwise, continue to next attempt
+                print(f"[API] Will retry validation (attempt {attempt + 2}/{max_fix_attempts + 1})...")
+        
+        # After all attempts, update status based on final validation result
+        if validation:
             await repo.update_plan_status(
                 plan_id=plan.id,
                 status='generated',
                 validation_passed=validation.valid,
                 validation_output=validation.errors
             )
-            print(f"[API] Updated plan status to 'generated'")
-            
-        except Exception as e:
-            error_msg = f"Validation failed: {str(e)}"
-            logger.error(error_msg)
+            print(f"[API] Updated plan status to 'generated' (valid={validation.valid})")
+        else:
+            error_msg = "Validation failed: No validation result available"
             await repo.update_plan_status(
                 plan_id=plan.id,
                 status='failed',
@@ -179,6 +252,13 @@ async def update_terraform_endpoint(
 ):
     """
     Update an existing terraform configuration and revalidate it.
+    
+    Flow:
+    1. Get existing plan from database
+    2. Download ALL .tf files from S3 (from s3_prefix)
+    3. Replace the edited file (main.tf) with user's changes
+    4. Validate all files together
+    5. Update database with validation results
     """
     print(f"[API] Received update-terraform request for terraform_id: {request.terraform_id}")
     
@@ -193,11 +273,87 @@ async def update_terraform_endpoint(
         # Ownership check
         if tf_record["user_id"] != request.user_id:
             raise HTTPException(status_code=403, detail="Not authorized to update this terraform config")
-
-        # Revalidate edited code
-        validation_result = validate_terraform(
-            request.code, tf_record.get("deploymentId") or request.terraform_id
-        )
+        
+        # Get S3 location of original files
+        s3_prefix = tf_record.get("s3_prefix")
+        if not s3_prefix:
+            # Fallback: validate just the edited code (old behavior)
+            print("[API] WARNING: No s3_prefix found, validating only edited file")
+            validation_result = validate_terraform(
+                request.code, tf_record.get("deploymentId") or request.terraform_id
+            )
+        else:
+            # Download all files from S3
+            print(f"[API] Downloading all files from S3: {s3_prefix}")
+            bucket = os.environ.get("EZBUILT_TERRAFORM_SOURCE_BUCKET")
+            
+            if not bucket:
+                raise HTTPException(status_code=500, detail="EZBUILT_TERRAFORM_SOURCE_BUCKET not configured")
+            
+            try:
+                from src.services.s3_service import download_prefix_to_tmp, S3ServiceError
+                import tempfile
+                import shutil
+                
+                # Create temporary directory for validation
+                tmp_dir = tempfile.mkdtemp(prefix=f"validate_{request.terraform_id}_")
+                
+                try:
+                    # Download all files from S3
+                    downloaded_files = download_prefix_to_tmp(bucket, s3_prefix, tmp_dir)
+                    print(f"[API] Downloaded {len(downloaded_files)} files from S3")
+                    
+                    # Replace main.tf with edited content
+                    main_tf_path = os.path.join(tmp_dir, "main.tf")
+                    with open(main_tf_path, 'w', encoding='utf-8') as f:
+                        f.write(request.code)
+                    print(f"[API] Replaced main.tf with edited content")
+                    
+                    # Run terraform init
+                    import subprocess
+                    from src.utilities.text_utils import strip_ansi_codes
+                    
+                    print(f"[API] Running terraform init in {tmp_dir}")
+                    init_result = subprocess.run(
+                        ['terraform', 'init', '-backend=false'],
+                        cwd=tmp_dir,
+                        capture_output=True,
+                        text=True
+                    )
+                    
+                    if init_result.returncode != 0:
+                        validation_result = ValidationResult(
+                            valid=False,
+                            errors=strip_ansi_codes(init_result.stderr or init_result.stdout)
+                        )
+                    else:
+                        # Run terraform validate
+                        print(f"[API] Running terraform validate in {tmp_dir}")
+                        validate_result = subprocess.run(
+                            ['terraform', 'validate'],
+                            cwd=tmp_dir,
+                            capture_output=True,
+                            text=True
+                        )
+                        
+                        if validate_result.returncode != 0:
+                            validation_result = ValidationResult(
+                                valid=False,
+                                errors=strip_ansi_codes(validate_result.stderr or validate_result.stdout)
+                            )
+                        else:
+                            validation_result = ValidationResult(valid=True, errors=None)
+                    
+                finally:
+                    # Clean up temporary directory
+                    if os.path.exists(tmp_dir):
+                        shutil.rmtree(tmp_dir)
+                        print(f"[API] Cleaned up temporary directory: {tmp_dir}")
+                
+            except S3ServiceError as e:
+                error_msg = f"Failed to download files from S3: {str(e)}"
+                logger.error(error_msg)
+                raise HTTPException(status_code=500, detail=error_msg)
         
         # Update validation results in database
         import uuid
@@ -209,7 +365,7 @@ async def update_terraform_endpoint(
             validation_output=validation_result.errors
         )
 
-        print(f"[API] Successfully updated terraform_id: {request.terraform_id}")
+        print(f"[API] Successfully updated terraform_id: {request.terraform_id}, valid={validation_result.valid}")
         return {
             "status": "success",
             "validation": validation_result,

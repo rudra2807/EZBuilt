@@ -6,6 +6,7 @@ import { useAuth } from '../context/AuthContext';
 import { TerraformPlanWithDeployments } from '@/types/deployment';
 import { PlanCard } from '@/components/PlanCard';
 import { DeploymentList } from '@/components/DeploymentList';
+import { normalizeTimestamp } from '@/lib/timeUtils';
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL || 'http://localhost:8000';
 
@@ -74,8 +75,8 @@ export default function HistoryPage() {
             filtered = filtered.filter(p => p.original_requirements.toLowerCase().includes(q));
         }
         const sorted = [...filtered];
-        if (sortOption === 'newest') sorted.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
-        else if (sortOption === 'oldest') sorted.sort((a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime());
+        if (sortOption === 'newest') sorted.sort((a, b) => new Date(normalizeTimestamp(b.created_at)).getTime() - new Date(normalizeTimestamp(a.created_at)).getTime());
+        else if (sortOption === 'oldest') sorted.sort((a, b) => new Date(normalizeTimestamp(a.created_at)).getTime() - new Date(normalizeTimestamp(b.created_at)).getTime());
         else sorted.sort((a, b) => b.deployment_count - a.deployment_count);
         return sorted;
     }, [plans, filterStatus, sortOption, searchQuery]);
@@ -287,8 +288,7 @@ export default function HistoryPage() {
                                 <div
                                     key={plan.id}
                                     style={{
-                                        animationDelay: `${i * 40}ms`,
-                                        animation: 'fadeUp 0.35s ease both',
+                                        animation: `fadeUp 0.35s ease ${i * 40}ms both`,
                                     }}
                                 >
                                     {/* Plan row */}
@@ -313,7 +313,7 @@ export default function HistoryPage() {
                                             <div className="overflow-hidden">
                                                 {isExpanded && (
                                                     <div className="border-t border-white/5">
-                                                        <DeploymentList deployments={plan.deployments} />
+                                                        <DeploymentList deployments={plan.deployments} planId={plan.id} />
                                                     </div>
                                                 )}
                                             </div>

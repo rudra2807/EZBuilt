@@ -6,6 +6,7 @@
 import React from 'react';
 import { TerraformPlanWithDeployments } from '@/types/deployment';
 import { StatusBadge } from './StatusBadge';
+import { normalizeTimestamp } from '@/lib/timeUtils';
 
 interface PlanCardProps {
     plan: TerraformPlanWithDeployments;
@@ -20,7 +21,7 @@ export const PlanCard: React.FC<PlanCardProps> = ({ plan, isExpanded, onToggle }
         : plan.original_requirements;
 
     // Format created date in ISO 8601 format (Requirement 1.3)
-    const formattedDate = new Date(plan.created_at).toISOString().replace('T', ' ').substring(0, 19);
+    const formattedDate = new Date(normalizeTimestamp(plan.created_at)).toISOString().replace('T', ' ').substring(0, 19);
 
     // Determine status badge to display (Requirements 1.5, 8.3)
     const displayStatus = plan.latest_deployment_status || 'not_deployed';

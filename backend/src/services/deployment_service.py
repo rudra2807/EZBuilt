@@ -264,16 +264,98 @@ async def execute_terraform_apply(
                 output=output
             )
         else:
+            # Apply failed - perform automatic rollback
             error = strip_ansi_codes(apply_result.stderr or apply_result.stdout)
             logger.error(
                 f"Terraform apply failed: {error}",
                 extra={"deployment_id": str(deployment_id), "error": error}
             )
-            await repo.update_status(
-                deployment_id,
-                DeploymentStatus.FAILED,
-                error_message=f"Apply failed: {error}"
-            )
+            
+            # Check if any resources were created (terraform.tfstate exists and has resources)
+            tfstate_path = os.path.join(tmp_dir, "terraform.tfstate")
+            should_rollback = False
+            
+            if os.path.exists(tfstate_path):
+                try:
+                    import json
+                    with open(tfstate_path, 'r') as f:
+                        tfstate = json.load(f)
+                    
+                    # Check if there are any resources in the state
+                    resources = tfstate.get('resources', [])
+                    if resources:
+                        should_rollback = True
+                        logger.warning(
+                            f"Partial deployment detected: {len(resources)} resources created before failure",
+                            extra={
+                                "deployment_id": str(deployment_id),
+                                "resource_count": len(resources)
+                            }
+                        )
+                except Exception as state_check_error:
+                    logger.error(
+                        f"Failed to check terraform state: {str(state_check_error)}",
+                        extra={"deployment_id": str(deployment_id)}
+                    )
+            
+            # Perform rollback if resources were created
+            if should_rollback:
+                logger.info(
+                    f"Initiating automatic rollback for deployment {deployment_id}",
+                    extra={"deployment_id": str(deployment_id)}
+                )
+                
+                await repo.update_status(
+                    deployment_id,
+                    DeploymentStatus.ROLLING_BACK,
+                    error_message=f"Apply failed, rolling back: {error}"
+                )
+                
+                # Run terraform destroy to clean up partial resources
+                destroy_result = subprocess.run(
+                    ['terraform', 'destroy', '-auto-approve'],
+                    cwd=tmp_dir,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=600  # 10 minute timeout for destroy
+                )
+                
+                if destroy_result.returncode == 0:
+                    logger.info(
+                        f"Rollback successful for deployment {deployment_id}",
+                        extra={"deployment_id": str(deployment_id)}
+                    )
+                    await repo.update_status(
+                        deployment_id,
+                        DeploymentStatus.ROLLED_BACK,
+                        error_message=f"Apply failed and resources were rolled back: {error}"
+                    )
+                else:
+                    rollback_error = strip_ansi_codes(destroy_result.stderr or destroy_result.stdout)
+                    logger.error(
+                        f"Rollback failed for deployment {deployment_id}: {rollback_error}",
+                        extra={
+                            "deployment_id": str(deployment_id),
+                            "rollback_error": rollback_error
+                        }
+                    )
+                    await repo.update_status(
+                        deployment_id,
+                        DeploymentStatus.ROLLBACK_FAILED,
+                        error_message=f"Apply failed: {error}\n\nRollback also failed: {rollback_error}\n\nWARNING: Partial resources may still exist in AWS!"
+                    )
+            else:
+                # No resources were created, just mark as failed
+                logger.info(
+                    f"No resources created, skipping rollback",
+                    extra={"deployment_id": str(deployment_id)}
+                )
+                await repo.update_status(
+                    deployment_id,
+                    DeploymentStatus.FAILED,
+                    error_message=f"Apply failed: {error}"
+                )
 
     except Exception as e:
         logger.error(

@@ -1,7 +1,12 @@
 /**
- * Time utility functions for deployment history feature
- * Requirements: 5.1, 5.2, 5.3, 5.4, 5.5
+ * Normalize a timestamp string to ensure it's treated as UTC.
+ * Appends 'Z' if no timezone info is present.
  */
+export function normalizeTimestamp(timestamp: string): string {
+  return timestamp.endsWith("Z") || timestamp.includes("+")
+    ? timestamp
+    : timestamp + "Z";
+}
 
 /**
  * Format a timestamp as relative time (e.g., "2 hours ago", "3 days ago")
@@ -12,7 +17,12 @@
  */
 export function formatRelativeTime(timestamp: string): string {
   const now = new Date();
-  const past = new Date(timestamp);
+  // Ensure timestamp is treated as UTC (append Z if missing)
+  const normalized =
+    timestamp.endsWith("Z") || timestamp.includes("+")
+      ? timestamp
+      : timestamp + "Z";
+  const past = new Date(normalized);
   const diffMs = now.getTime() - past.getTime();
   const diffSeconds = Math.floor(diffMs / 1000);
 
@@ -48,8 +58,10 @@ export function formatRelativeTime(timestamp: string): string {
  * @returns Duration string (e.g., "5m 23s", "1h 15m", "45s")
  */
 export function calculateDuration(created: string, completed: string): string {
-  const createdDate = new Date(created);
-  const completedDate = new Date(completed);
+  const normalize = (ts: string) =>
+    ts.endsWith("Z") || ts.includes("+") ? ts : ts + "Z";
+  const createdDate = new Date(normalize(created));
+  const completedDate = new Date(normalize(completed));
   const diffMs = completedDate.getTime() - createdDate.getTime();
   const totalSeconds = Math.floor(diffMs / 1000);
 
@@ -79,7 +91,9 @@ export function calculateDuration(created: string, completed: string): string {
  */
 export function calculateElapsedTime(created: string): string {
   const now = new Date();
-  const createdDate = new Date(created);
+  const normalize = (ts: string) =>
+    ts.endsWith("Z") || ts.includes("+") ? ts : ts + "Z";
+  const createdDate = new Date(normalize(created));
   const diffMs = now.getTime() - createdDate.getTime();
   const totalSeconds = Math.floor(diffMs / 1000);
 

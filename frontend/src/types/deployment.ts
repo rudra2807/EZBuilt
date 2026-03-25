@@ -8,6 +8,9 @@ export type DeploymentStatus =
   | "running"
   | "success"
   | "failed"
+  | "rolling_back"
+  | "rolled_back"
+  | "rollback_failed"
   | "destroyed"
   | "destroy_failed";
 

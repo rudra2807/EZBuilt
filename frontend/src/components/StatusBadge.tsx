@@ -5,15 +5,18 @@ type DeploymentStatus =
     | 'running'
     | 'success'
     | 'failed'
+    | 'rolling_back'
+    | 'rolled_back'
+    | 'rollback_failed'
     | 'destroyed'
     | 'destroy_failed';
 
 interface StatusBadgeProps {
-    status: DeploymentStatus;
+    status: DeploymentStatus | string;
     size?: 'sm' | 'md';
 }
 
-const statusConfig: Record<DeploymentStatus, {
+const statusConfig: Record<string, {
     classes: string;
     icon: string;
     label: string;
@@ -43,6 +46,21 @@ const statusConfig: Record<DeploymentStatus, {
         icon: '⟳',
         label: 'Started',
     },
+    rolling_back: {
+        classes: 'border-yellow-500/70 bg-yellow-500/10 text-yellow-100',
+        icon: '↩',
+        label: 'Rolling Back',
+    },
+    rolled_back: {
+        classes: 'border-orange-500/70 bg-orange-500/10 text-orange-100',
+        icon: '↩',
+        label: 'Rolled Back',
+    },
+    rollback_failed: {
+        classes: 'border-red-500/70 bg-red-500/10 text-red-100',
+        icon: '⚠',
+        label: 'Rollback Failed',
+    },
     destroyed: {
         classes: 'border-slate-600/70 bg-slate-600/10 text-slate-300',
         icon: '○',
@@ -50,8 +68,14 @@ const statusConfig: Record<DeploymentStatus, {
     },
 };
 
+const fallbackConfig = {
+    classes: 'border-slate-600/70 bg-slate-600/10 text-slate-300',
+    icon: '?',
+    label: 'Unknown',
+};
+
 export const StatusBadge: React.FC<StatusBadgeProps> = ({ status, size = 'md' }) => {
-    const config = statusConfig[status];
+    const config = statusConfig[status] ?? fallbackConfig;
     const sizeClasses = size === 'sm' ? 'px-3 py-1 text-xs' : 'px-4 py-2 text-sm';
 
     return (

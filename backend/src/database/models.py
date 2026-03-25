@@ -1,7 +1,7 @@
 from sqlalchemy import Column, String, DateTime, ForeignKey, Enum as SQLEnum, Text, Boolean
 from sqlalchemy.dialects.postgresql import UUID, JSONB
 from sqlalchemy.orm import relationship, declarative_base
-from datetime import datetime
+from datetime import datetime, timezone
 import uuid
 import enum
 
@@ -17,6 +17,9 @@ class DeploymentStatus(str, enum.Enum):
     RUNNING = "running"
     SUCCESS = "success"
     FAILED = "failed"
+    ROLLING_BACK = "rolling_back"
+    ROLLED_BACK = "rolled_back"
+    ROLLBACK_FAILED = "rollback_failed"
     DESTROYED = "destroyed"
     DESTROY_FAILED = "destroy_failed"
 
@@ -25,7 +28,7 @@ class User(Base):
     
     user_id = Column(String(255), primary_key=True)  # Cognito sub attribute
     email = Column(String(255), unique=True, nullable=False, index=True)
-    created_at = Column(DateTime(timezone=True), default=datetime.utcnow)
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
     last_login = Column(DateTime(timezone=True), nullable=True)
     
     # Relationships
@@ -42,7 +45,7 @@ class AWSIntegration(Base):
     external_id = Column(String(255), unique=True, nullable=False, index=True)
     role_arn = Column(String(255), nullable=True)
     status = Column(SQLEnum(IntegrationStatus), nullable=False, default=IntegrationStatus.PENDING, index=True)
-    created_at = Column(DateTime(timezone=True), default=datetime.utcnow)
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
     verified_at = Column(DateTime(timezone=True), nullable=True)
     
     # Relationship
@@ -59,8 +62,8 @@ class TerraformPlan(Base):
     validation_passed = Column(Boolean, default=False)
     validation_output = Column(Text, nullable=True)
     status = Column(String(50), nullable=False, default='generating')
-    created_at = Column(DateTime(timezone=True), default=datetime.utcnow)
-    updated_at = Column(DateTime(timezone=True), default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
     
     # Relationship
     user = relationship("User", back_populates="terraform_plans")
@@ -76,8 +79,8 @@ class Deployment(Base):
     status = Column(SQLEnum(DeploymentStatus), nullable=False, default=DeploymentStatus.STARTED, index=True)
     output = Column(Text, nullable=True)
     error_message = Column(Text, nullable=True)
-    created_at = Column(DateTime(timezone=True), default=datetime.utcnow, index=True)
-    updated_at = Column(DateTime(timezone=True), default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), index=True)
+    updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
     completed_at = Column(DateTime(timezone=True), nullable=True)
     
     # Relationships

@@ -125,7 +125,7 @@ export default function GenerateTerraformPage() {
 
     const handleContinueToDeploy = () => {
         if (!terraformId) return;
-        router.push(`/deploy?terraformId=${encodeURIComponent(terraformId)}`);
+        router.push(`/preview?terraformId=${encodeURIComponent(terraformId)}`);
     };
 
     const charCount = requirements.length;

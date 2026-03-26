@@ -7,6 +7,7 @@ async def get_terraform_plan_from_db(terraform_id: str, db_session):
     from src.database.repositories import TerraformPlanRepository
     from src.services.s3_service import download_terraform_files
     import os
+    import asyncio
     
     repo = TerraformPlanRepository(db_session)
     
@@ -25,7 +26,14 @@ async def get_terraform_plan_from_db(terraform_id: str, db_session):
         bucket = os.environ.get("EZBUILT_TERRAFORM_SOURCE_BUCKET")
         if bucket:
             try:
-                terraform_files = download_terraform_files(bucket, plan.s3_prefix)
+                # Run S3 download in thread pool to avoid blocking
+                loop = asyncio.get_event_loop()
+                terraform_files = await loop.run_in_executor(
+                    None,  # Use default executor
+                    download_terraform_files,
+                    bucket,
+                    plan.s3_prefix
+                )
             except Exception as e:
                 print(f"Error downloading terraform files from S3: {e}")
     

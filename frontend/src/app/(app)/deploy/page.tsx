@@ -1,7 +1,9 @@
 "use client";
 
-import { useEffect, useState, useRef } from "react";
+import { useEffect, useState } from "react";
 import { useSearchParams, useRouter } from "next/navigation";
+import { TerminalOutput, TerminalLine } from "@/components/TerminalOutput";
+import { useEventSource, SSEEvent } from "@/hooks/useEventSource";
 
 // TerraformPlan type definition
 type TerraformPlan = {
@@ -59,18 +61,18 @@ async function loadTerraformPlanFromApi(
 }
 import { useAuth } from "../context/AuthContext";
 
+function parsePlanSummary(output: string): string | null {
+    const planMatch = output.match(/Plan: (\d+ to add, \d+ to change, \d+ to destroy\.)/);
+    if (planMatch) return planMatch[1];
+    if (output.includes("No changes. Your infrastructure matches the configuration."))
+        return "No changes. Your infrastructure matches the configuration.";
+    if (output.includes("No changes. Infrastructure is up-to-date."))
+        return "No changes. Infrastructure is up-to-date.";
+    return null;
+}
+
 const API_BASE_URL =
     process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:8000";
-
-type DeploymentStatusResponse = {
-    id: string;
-    status: string;
-    output: string | null;
-    error_message: string | null;
-    created_at: string;
-    updated_at: string;
-    completed_at: string | null;
-};
 
 type Operation = "apply" | "destroy";
 
@@ -86,9 +88,13 @@ export default function DeployPage() {
 
     const [deploymentId, setDeploymentId] = useState<string | null>(null);
     const [deploymentStatus, setDeploymentStatus] = useState<string | null>(null);
-    const [deploymentOutput, setDeploymentOutput] = useState<string>("");
     const [deploymentError, setDeploymentError] = useState<string | null>(null);
     const [startingDeployment, setStartingDeployment] = useState(false);
+
+    // SSE streaming state
+    const [deploymentLines, setDeploymentLines] = useState<TerminalLine[]>([]);
+    const [isStreaming, setIsStreaming] = useState(false);
+    const [streamUrl, setStreamUrl] = useState<string | null>(null);
 
     const [operation, setOperation] = useState<Operation>("apply");
 
@@ -105,10 +111,80 @@ export default function DeployPage() {
     const [selectedConnectionId, setSelectedConnectionId] = useState<string>("");
     const [awsConnectionError, setAwsConnectionError] = useState<string | null>(null);
 
-    const pollIntervalRef = useRef<NodeJS.Timeout | null>(null);
+    // Plan preview state
+    const [planPreviewOutput, setPlanPreviewOutput] = useState<string | null>(null);
+    const [planPreviewSuccess, setPlanPreviewSuccess] = useState<boolean | null>(null);
+    const [previewLoading, setPreviewLoading] = useState(false);
+    const [previewError, setPreviewError] = useState<string | null>(null);
 
-    const { user, loading: authLoading } = useAuth();
+    const { user } = useAuth();
     const userId = user?.sub || null;
+
+    // SSE event handler
+    const { error: streamError } = useEventSource(
+        streamUrl,
+        {
+            onEvent: (data: SSEEvent) => {
+                switch (data.type) {
+                    case 'status':
+                        // Optional: could show status messages
+                        console.log('Status:', data.message);
+                        break;
+
+                    case 'init_start':
+                        console.log('Terraform init starting...');
+                        break;
+
+                    case 'apply_start':
+                    case 'destroy_start':
+                        console.log(`Terraform ${operation} starting...`);
+                        break;
+
+                    case 'output':
+                        // Add line to terminal
+                        setDeploymentLines(prev => [
+                            ...prev,
+                            { text: data.line, type: data.line_type }
+                        ]);
+                        break;
+
+                    case 'complete':
+                        setIsStreaming(false);
+                        setStreamUrl(null);
+                        if (data.success) {
+                            setDeploymentStatus(operation === 'destroy' ? 'destroyed' : 'success');
+                        } else {
+                            setDeploymentStatus(operation === 'destroy' ? 'destroy_failed' : 'failed');
+                        }
+                        break;
+
+                    case 'error':
+                        setDeploymentError(data.message);
+                        setDeploymentLines(prev => [
+                            ...prev,
+                            { text: `Error: ${data.message}`, type: 'error' }
+                        ]);
+                        setIsStreaming(false);
+                        setStreamUrl(null);
+                        break;
+                }
+            },
+            onError: (error: Error) => {
+                console.error('SSE connection error:', error);
+                setDeploymentError('Connection lost. Please refresh the page.');
+                setIsStreaming(false);
+                setStreamUrl(null);
+            }
+        }
+    );
+
+    // Handle SSE errors
+    useEffect(() => {
+        if (streamError) {
+            setDeploymentError('Failed to connect to deployment stream');
+            setIsStreaming(false);
+        }
+    }, [streamError]);
 
     // Load plan from backend API
     useEffect(() => {
@@ -137,11 +213,17 @@ export default function DeployPage() {
                         setDeploymentId(loaded.latest_deployment.id);
                         console.log("Deployment status: " + loaded.latest_deployment.status)
                         setDeploymentStatus(loaded.latest_deployment.status);
-                        if (loaded.latest_deployment.output) {
-                            setDeploymentOutput(loaded.latest_deployment.output);
-                        }
                         if (loaded.latest_deployment.error_message) {
                             setDeploymentError(loaded.latest_deployment.error_message);
+                        }
+
+                        // If deployment is still running, reconnect to SSE stream
+                        if (loaded.latest_deployment.status === 'running' || loaded.latest_deployment.status === 'started') {
+                            const op = loaded.latest_deployment.status.includes('destroy') ? 'destroy' : 'apply';
+                            setOperation(op);
+                            const url = `${API_BASE_URL}/api/deployment-stream?deployment_id=${loaded.latest_deployment.id}&operation=${op}&user_id=${encodeURIComponent(userId || '')}`;
+                            setStreamUrl(url);
+                            setIsStreaming(true);
                         }
                     }
                 }
@@ -204,7 +286,7 @@ export default function DeployPage() {
         setOperation("apply");
         setStartingDeployment(true);
         setDeploymentError(null);
-        setDeploymentOutput("");
+        setDeploymentLines([]); // Clear previous output
         setDeploymentStatus(null);
 
         try {
@@ -235,6 +317,11 @@ export default function DeployPage() {
 
             setDeploymentId(depId);
             setDeploymentStatus(data.status || "started");
+
+            // Start SSE streaming
+            const url = `${API_BASE_URL}/api/deployment-stream?deployment_id=${depId}&operation=apply&user_id=${encodeURIComponent(user.sub)}`;
+            setStreamUrl(url);
+            setIsStreaming(true);
         } catch (err: any) {
             setDeploymentError(
                 err.message || "Unexpected error while starting deployment."
@@ -250,7 +337,7 @@ export default function DeployPage() {
         setOperation("destroy");
         setStartingDestroy(true);
         setDeploymentError(null);
-        setDeploymentOutput("");
+        setDeploymentLines([]); // Clear previous output
         setDeploymentStatus(null);
 
         try {
@@ -279,6 +366,11 @@ export default function DeployPage() {
 
             setDeploymentId(depId);
             setDeploymentStatus(data.status || "started");
+
+            // Start SSE streaming
+            const url = `${API_BASE_URL}/api/deployment-stream?deployment_id=${depId}&operation=destroy&user_id=${encodeURIComponent(user.sub)}`;
+            setStreamUrl(url);
+            setIsStreaming(true);
         } catch (err: any) {
             setDeploymentError(
                 err.message || "Unexpected error while starting destroy."
@@ -287,68 +379,6 @@ export default function DeployPage() {
             setStartingDestroy(false);
         }
     };
-
-    // Poll status for both apply and destroy
-    useEffect(() => {
-        if (!deploymentId || !user) return;
-
-        const poll = async () => {
-            try {
-                const res = await fetch(
-                    `${API_BASE_URL}/api/deployment/${deploymentId}/status?user_id=${encodeURIComponent(user.sub)}`
-                );
-
-                if (!res.ok) {
-                    const data = await res.json().catch(() => null);
-                    const msg =
-                        data?.detail ||
-                        data?.message ||
-                        "Failed to fetch deployment status.";
-                    throw new Error(msg);
-                }
-
-                const data = (await res.json()) as DeploymentStatusResponse;
-                setDeploymentStatus(data.status);
-                setDeploymentOutput(data.output || "");
-
-                if (data.error_message) {
-                    setDeploymentError(data.error_message);
-                }
-
-                if (
-                    data.status === "success" ||
-                    data.status === "failed" ||
-                    data.status === "destroyed" ||
-                    data.status === "destroy_failed"
-                ) {
-                    if (pollIntervalRef.current) {
-                        clearInterval(pollIntervalRef.current);
-                        pollIntervalRef.current = null;
-                    }
-                }
-            } catch (err: any) {
-                setDeploymentError(
-                    err.message || "Error while polling deployment status."
-                );
-                if (pollIntervalRef.current) {
-                    clearInterval(pollIntervalRef.current);
-                    pollIntervalRef.current = null;
-                }
-            }
-        };
-
-        poll();
-
-        const interval = setInterval(poll, 4000);
-        pollIntervalRef.current = interval;
-
-        return () => {
-            if (pollIntervalRef.current) {
-                clearInterval(pollIntervalRef.current);
-                pollIntervalRef.current = null;
-            }
-        };
-    }, [deploymentId, user]);
 
     const statusBadge = (() => {
         if (!deploymentId) {
@@ -467,6 +497,7 @@ export default function DeployPage() {
 
             setIsEditingCode(false);
             setEditSuccess("Terraform code updated and revalidated.");
+            setPlanPreviewOutput(null);
         } catch (err: any) {
             setEditError(err.message || "Error while saving edited code.");
         } finally {
@@ -474,41 +505,81 @@ export default function DeployPage() {
         }
     };
 
+    const handlePreview = async () => {
+        if (!terraformId || !selectedConnectionId || !user) return;
+        setPreviewLoading(true);
+        setPreviewError(null);
+        setPlanPreviewOutput(null);
+        setPlanPreviewSuccess(null);
+
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 150_000);
+
+        try {
+            const res = await fetch(`${API_BASE_URL}/api/terraform-plan-preview`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    user_id: user.sub,
+                    terraform_plan_id: terraformId,
+                    aws_connection_id: selectedConnectionId,
+                }),
+                signal: controller.signal,
+            });
+
+            if (!res.ok) {
+                const data = await res.json().catch(() => null);
+                throw new Error(data?.detail || data?.message || "Preview request failed.");
+            }
+
+            const data = await res.json();
+            setPlanPreviewOutput(data.plan_output);
+            setPlanPreviewSuccess(data.success);
+        } catch (err: any) {
+            if (err.name === "AbortError") {
+                setPreviewError("Preview timed out. The plan may be taking too long.");
+            } else {
+                setPreviewError(err.message || "Preview could not be completed.");
+            }
+        } finally {
+            clearTimeout(timeoutId);
+            setPreviewLoading(false);
+        }
+    };
+
     return (
         <div className="min-h-screen bg-slate-950 text-slate-50">
-            {/* Top bar */}
-            {/* <header className="border-b border-slate-800">
-                <div className="max-w-7xl mx-auto flex items-center justify-between px-6 py-4">
+            {/* Modern Header - only show status badge when deployment is active */}
+            <header className="border-b border-slate-800">
+                <div className="max-w-[1800px] mx-auto flex items-center justify-between px-6 py-4">
                     <div className="flex items-center gap-3">
-                        <div className="h-9 w-9 rounded-2xl bg-gradient-to-br from-indigo-400 to-fuchsia-500 flex items-center justify-center shadow-lg">
+                        <div className="h-9 w-9 rounded-2xl bg-gradient-to-br from-emerald-400 to-cyan-500 flex items-center justify-center shadow-lg">
                             <span className="text-xl">🚀</span>
                         </div>
                         <div>
                             <h1 className="text-xl font-semibold tracking-tight">
-                                EZBuilt Platform
+                                Deploy Infrastructure
                             </h1>
                             <p className="text-xs text-slate-400">
-                                Infrastructure as a conversation, deployed on your cloud
+                                Apply or destroy your Terraform configuration
                             </p>
                         </div>
                     </div>
 
-                    <div className="hidden md:flex items-center gap-4 text-xs text-slate-400">
-                        <span className="text-slate-500">Step 3 of 4</span>
-                        <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/40 bg-emerald-500/10 px-3 py-1">
-                            <span className="h-1.5 w-1.5 rounded-full bg-emerald-300 animate-pulse" />
-                            <span>
-                                {operation === "destroy"
-                                    ? "Destroy resources from this plan"
-                                    : "Apply Terraform into your AWS account"}
-                            </span>
-                        </span>
-                    </div>
+                    {/* Status badge - only show when deployment is active */}
+                    {deploymentId && (deploymentStatus === "started" || deploymentStatus === "running") && (
+                        <div
+                            className={`flex items-center gap-3 rounded-full border px-4 py-2 ${statusClasses}`}
+                        >
+                            <span className="h-1.5 w-1.5 rounded-full bg-current animate-pulse" />
+                            <span className="text-xs">{statusBadge.text}</span>
+                        </div>
+                    )}
                 </div>
-            </header> */}
+            </header>
 
             {/* Main */}
-            <main className="max-w-7xl mx-auto px-6 py-10 lg:py-14">
+            <main className="max-w-[1800px] mx-auto px-6 py-10 lg:py-14">
                 <div className="grid lg:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)] gap-10 items-start">
                     {/* Left - summary and controls */}
                     <section className="space-y-6">
@@ -666,34 +737,38 @@ export default function DeployPage() {
 
                                 {/* AWS Connection Selector */}
                                 <div className="rounded-3xl border border-slate-800 bg-slate-900/80 p-5 space-y-3">
-                                    <div className="space-y-2">
-                                        <p className="text-xs font-medium text-slate-200">
-                                            AWS Connection
-                                        </p>
-                                        {awsConnectionError && (
-                                            <div className="rounded-2xl border border-red-500/70 bg-red-500/10 px-4 py-3 text-xs text-red-100">
-                                                {awsConnectionError}
-                                            </div>
-                                        )}
-                                        {awsConnections.length > 0 ? (
-                                            <select
-                                                value={selectedConnectionId}
-                                                onChange={(e) => setSelectedConnectionId(e.target.value)}
-                                                className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-slate-100 focus:border-indigo-400 focus:outline-none"
+                                    <h2 className="text-sm font-semibold text-slate-200">AWS Connection</h2>
+
+                                    {awsConnections.length > 0 ? (
+                                        <select
+                                            value={selectedConnectionId}
+                                            onChange={(e) => setSelectedConnectionId(e.target.value)}
+                                            disabled={deploymentStatus === "running" || deploymentStatus === "started"}
+                                            className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-200 disabled:opacity-50 focus:border-indigo-400 focus:outline-none"
+                                        >
+                                            {awsConnections.map((conn) => (
+                                                <option key={conn.id} value={conn.id}>
+                                                    {conn.aws_account_id || conn.external_id || conn.id}
+                                                </option>
+                                            ))}
+                                        </select>
+                                    ) : (
+                                        <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3">
+                                            <p className="text-xs text-amber-300 mb-2">No AWS connections found</p>
+                                            <button
+                                                onClick={() => router.push("/aws-integration")}
+                                                className="text-xs text-amber-400 hover:text-amber-300 underline"
                                             >
-                                                {awsConnections.map((conn) => (
-                                                    <option key={conn.id} value={conn.id}>
-                                                        {conn.aws_account_id || conn.external_id}
-                                                    </option>
-                                                ))}
-                                            </select>
-                                        ) : (
-                                            <div className="rounded-xl border border-amber-500/60 bg-amber-500/10 px-4 py-3 text-xs text-amber-100">
-                                                <p className="font-medium mb-1">No AWS connections found</p>
-                                                <p>You need to connect an AWS account before deploying.</p>
-                                            </div>
-                                        )}
-                                    </div>
+                                                Connect AWS Account
+                                            </button>
+                                        </div>
+                                    )}
+
+                                    {awsConnectionError && (
+                                        <div className="rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-xs text-red-300">
+                                            {awsConnectionError}
+                                        </div>
+                                    )}
                                 </div>
 
                                 {/* Apply and destroy controls */}
@@ -726,6 +801,22 @@ export default function DeployPage() {
                                                 </>
                                             ) : (
                                                 <span>Deploy to AWS</span>
+                                            )}
+                                        </button>
+
+                                        <button
+                                            type="button"
+                                            onClick={handlePreview}
+                                            disabled={!selectedConnectionId || previewLoading}
+                                            className="inline-flex items-center justify-center gap-2 rounded-xl border border-slate-600 bg-slate-800 px-5 py-2.5 text-sm font-semibold text-slate-100 shadow hover:border-indigo-400 hover:bg-slate-700 disabled:opacity-50 disabled:cursor-not-allowed"
+                                        >
+                                            {previewLoading ? (
+                                                <>
+                                                    <span className="h-3 w-3 rounded-full border-2 border-slate-400/40 border-t-slate-200 animate-spin" />
+                                                    <span>Previewing…</span>
+                                                </>
+                                            ) : (
+                                                <span>Preview changes</span>
                                             )}
                                         </button>
 
@@ -767,6 +858,33 @@ export default function DeployPage() {
                                         </p>
                                     </div>
                                 </div>
+
+                                {/* Preview error */}
+                                {previewError && (
+                                    <div className="rounded-2xl border border-red-500/70 bg-red-500/10 px-4 py-3 text-xs text-red-100">
+                                        {previewError}
+                                    </div>
+                                )}
+
+                                {/* PreviewPanel */}
+                                {planPreviewOutput !== null && (
+                                    <div
+                                        className={`rounded-3xl border p-5 space-y-3 ${planPreviewSuccess
+                                            ? "border-slate-700 bg-slate-900/80"
+                                            : "border-red-500/70 bg-red-500/10"
+                                            }`}
+                                    >
+                                        <p className="text-xs font-medium text-slate-200">Plan preview</p>
+                                        {parsePlanSummary(planPreviewOutput) && (
+                                            <p className="text-xs text-slate-300">
+                                                {parsePlanSummary(planPreviewOutput)}
+                                            </p>
+                                        )}
+                                        <pre className="h-72 overflow-auto rounded-2xl bg-slate-950/80 px-4 py-3 text-[11px] leading-relaxed font-mono text-slate-100 whitespace-pre-wrap">
+                                            {planPreviewOutput}
+                                        </pre>
+                                    </div>
+                                )}
                             </div>
                         )}
                     </section>
@@ -797,48 +915,24 @@ export default function DeployPage() {
                                                 ? "Terraform destroy output"
                                                 : "Terraform apply output"}
                                         </p>
-                                        {deploymentStatus &&
-                                            deploymentStatus !== "success" &&
-                                            deploymentStatus !== "failed" &&
-                                            deploymentStatus !== "destroyed" &&
-                                            deploymentStatus !== "destroy_failed" && (
-                                                <span className="text-[11px] text-slate-400">
-                                                    Streaming logs every few seconds
-                                                </span>
-                                            )}
-                                    </div>
-
-                                    <div className="h-96 rounded-2xl border border-slate-800 bg-slate-950/80 overflow-hidden">
-                                        {deploymentOutput ? (
-                                            <pre className="h-full w-full overflow-auto px-4 py-3 text-[11px] leading-relaxed font-mono text-slate-100">
-                                                {deploymentOutput}
-                                            </pre>
-                                        ) : (
-                                            <div className="h-full flex flex-col items-center justify-center gap-2 px-6 text-[11px] text-slate-500 text-center">
-                                                {!deploymentId && (
-                                                    <p>
-                                                        Click "Deploy to AWS" on the left to start Terraform
-                                                        apply and stream the logs here.
-                                                    </p>
-                                                )}
-                                                {deploymentId && operation === "destroy" && !deploymentOutput && (
-                                                    <p>
-                                                        Click "Destroy resources" on the left to run
-                                                        Terraform destroy and stream the logs here.
-                                                    </p>
-                                                )}
-                                                {deploymentId &&
-                                                    !deploymentOutput &&
-                                                    (deploymentStatus === "started" ||
-                                                        deploymentStatus === "running") && (
-                                                        <>
-                                                            <span className="h-4 w-4 rounded-full border-2 border-slate-600 border-t-slate-200 animate-spin" />
-                                                            <p>Waiting for Terraform output.</p>
-                                                        </>
-                                                    )}
-                                            </div>
+                                        {isStreaming && (
+                                            <span className="text-[11px] text-slate-400">
+                                                Streaming in real-time
+                                            </span>
                                         )}
                                     </div>
+
+                                    <TerminalOutput
+                                        lines={deploymentLines}
+                                        isStreaming={isStreaming}
+                                        className="flex-1"
+                                    />
+
+                                    {!deploymentLines.length && !deploymentId && (
+                                        <p className="text-xs text-slate-500 text-center mt-4">
+                                            Click "Deploy to AWS" on the left to start Terraform apply
+                                        </p>
+                                    )}
                                 </div>
 
                                 {operation === "apply" && deploymentStatus === "success" && (

@@ -17,6 +17,7 @@ export type DeploymentStatus =
 export interface Deployment {
   id: string;
   status: DeploymentStatus;
+  aws_connection_id: string | null;
   created_at: string;
   updated_at: string;
   completed_at: string | null;

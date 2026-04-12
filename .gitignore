@@ -2,6 +2,7 @@
 # Global Python ignores
 ############################
 .venv/
+venv/
 __pycache__/
 *.pyc
 *.pyo
@@ -90,3 +91,6 @@ terraform-demo
 ############################
 .DS_Store
 Thumbs.db
+
+!README.md
+*.md

@@ -213,6 +213,7 @@ async def get_user_history(
                 deployments_data.append({
                     "id": str(deployment.id),
                     "status": deployment.status.value,
+                    "aws_connection_id": str(deployment.aws_connection_id) if deployment.aws_connection_id else None,
                     "created_at": deployment.created_at.isoformat() if deployment.created_at else None,
                     "updated_at": deployment.updated_at.isoformat() if deployment.updated_at else None,
                     "completed_at": deployment.completed_at.isoformat() if deployment.completed_at else None,

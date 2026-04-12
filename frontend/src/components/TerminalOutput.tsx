@@ -4,6 +4,8 @@
  */
 
 import React, { useEffect, useRef } from 'react';
+import { CopyButton } from './CopyButton';
+import { exportTerminalOutput } from '@/utils/export';
 
 export interface TerminalLine {
     text: string;
@@ -14,12 +16,14 @@ interface TerminalOutputProps {
     lines: TerminalLine[];
     isStreaming: boolean;
     className?: string;
+    showCopyButton?: boolean;
 }
 
 export const TerminalOutput: React.FC<TerminalOutputProps> = ({
     lines,
     isStreaming,
     className = '',
+    showCopyButton = true,
 }) => {
     const bottomRef = useRef<HTMLDivElement>(null);
     const containerRef = useRef<HTMLDivElement>(null);
@@ -52,6 +56,11 @@ export const TerminalOutput: React.FC<TerminalOutputProps> = ({
         }
     };
 
+    // Get all terminal text for copying
+    const getTerminalText = (): string => {
+        return lines.map(line => line.text).join('\n');
+    };
+
     return (
         <div
             ref={containerRef}
@@ -68,15 +77,36 @@ export const TerminalOutput: React.FC<TerminalOutputProps> = ({
                     </div>
                     <span className="text-xs text-slate-400 ml-2">Terminal</span>
                 </div>
-                {isStreaming && (
-                    <div className="flex items-center gap-2">
-                        <span className="relative flex h-2 w-2">
-                            <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-                            <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
-                        </span>
-                        <span className="text-xs text-emerald-400">Streaming...</span>
-                    </div>
-                )}
+                <div className="flex items-center gap-3">
+                    {isStreaming && (
+                        <div className="flex items-center gap-2">
+                            <span className="relative flex h-2 w-2">
+                                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+                                <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
+                            </span>
+                            <span className="text-xs text-emerald-400">Streaming...</span>
+                        </div>
+                    )}
+                    {showCopyButton && lines.length > 0 && (
+                        <>
+                            <CopyButton
+                                text={getTerminalText()}
+                                label="Copy"
+                                size="sm"
+                                variant="ghost"
+                            />
+                            <button
+                                onClick={() => exportTerminalOutput(lines)}
+                                className="text-xs text-slate-400 hover:text-slate-200 px-2 py-1 flex items-center gap-1"
+                                title="Export output"
+                            >
+                                <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+                                </svg>
+                            </button>
+                        </>
+                    )}
+                </div>
             </div>
 
             {/* Terminal content - fixed height with internal scrolling */}

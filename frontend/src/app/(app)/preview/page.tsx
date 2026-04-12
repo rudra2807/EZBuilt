@@ -5,6 +5,12 @@ import { useSearchParams, useRouter } from "next/navigation";
 import { useAuth } from "../context/AuthContext";
 import { TerminalOutput, TerminalLine } from "@/components/TerminalOutput";
 import { useEventSource, SSEEvent } from "@/hooks/useEventSource";
+import { SkeletonLoader } from "@/components/SkeletonLoader";
+import { ConnectionEmptyState } from "@/components/EmptyState";
+import { CopyButton } from "@/components/CopyButton";
+import { ErrorMessage } from "@/components/ErrorMessage";
+import { useCommonShortcuts } from "@/hooks/useKeyboardShortcut";
+import { exportTerraformPlan } from "@/utils/export";
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:8000";
 
@@ -96,7 +102,7 @@ export default function PreviewPage() {
     };
 
     // Connect to SSE
-    useEventSource(sseUrl, {
+    const { isReconnecting } = useEventSource(sseUrl, {
         onEvent: handleSSEEvent,
         onError: (err) => {
             setTerminalLines(prev => [...prev, { text: `\n❌ Connection error: ${err.message}`, type: 'error' }]);
@@ -217,8 +223,8 @@ export default function PreviewPage() {
     }, [selectedConnectionId]);
 
     const handleDeploy = () => {
-        if (!terraformId) return;
-        router.push(`/deploy?terraformId=${terraformId}`);
+        if (!terraformId || !selectedConnectionId) return;
+        router.push(`/deploy?terraformId=${terraformId}&awsConnectionId=${selectedConnectionId}`);
     };
 
     const getCurrentFileContent = (): string => {
@@ -229,6 +235,24 @@ export default function PreviewPage() {
     };
 
     const fileList = plan?.terraform_files ? Object.keys(plan.terraform_files) : ["main.tf"];
+
+    // Keyboard shortcuts
+    useCommonShortcuts({
+        onEnter: () => {
+            // Ctrl/Cmd + Enter: Start preview or deploy
+            if (!isStreaming && selectedConnectionId && !planComplete) {
+                setShouldStartStream(true);
+            } else if (planComplete && planSuccess) {
+                handleDeploy();
+            }
+        },
+        onEscape: () => {
+            // Escape: Cancel editing
+            if (isEditingCode) {
+                setIsEditingCode(false);
+            }
+        }
+    });
 
     return (
         <div className="min-h-screen bg-slate-950 text-slate-50">
@@ -279,16 +303,22 @@ export default function PreviewPage() {
             {/* Main Content */}
             <main className="max-w-[1800px] mx-auto px-6 py-8">
                 {planLoading && (
-                    <div className="text-center py-12">
-                        <div className="inline-block h-8 w-8 animate-spin rounded-full border-4 border-solid border-indigo-500 border-r-transparent"></div>
-                        <p className="mt-4 text-sm text-slate-400">Loading plan...</p>
+                    <div className="grid lg:grid-cols-[400px_1fr] gap-6">
+                        <aside className="space-y-6">
+                            <SkeletonLoader variant="card" />
+                            <SkeletonLoader variant="card" />
+                        </aside>
+                        <div className="space-y-6">
+                            <SkeletonLoader variant="terminal" />
+                        </div>
                     </div>
                 )}
 
                 {planError && (
-                    <div className="rounded-2xl border border-red-500/70 bg-red-500/10 px-4 py-3 text-sm text-red-100">
-                        {planError}
-                    </div>
+                    <ErrorMessage
+                        error={planError}
+                        operation="plan"
+                    />
                 )}
 
                 {plan && (
@@ -339,15 +369,9 @@ export default function PreviewPage() {
                                         ))}
                                     </select>
                                 ) : (
-                                    <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3">
-                                        <p className="text-xs text-amber-300 mb-2">No AWS connections found</p>
-                                        <button
-                                            onClick={() => router.push('/aws-integration')}
-                                            className="text-xs text-amber-400 hover:text-amber-300 underline"
-                                        >
-                                            Connect AWS Account
-                                        </button>
-                                    </div>
+                                    <ConnectionEmptyState
+                                        onConnect={() => router.push('/aws-integration')}
+                                    />
                                 )}
                             </div>
 
@@ -399,12 +423,28 @@ export default function PreviewPage() {
                                         </select>
                                     </div>
 
-                                    <button
-                                        onClick={() => setIsEditingCode(!isEditingCode)}
-                                        className="text-xs text-indigo-400 hover:text-indigo-300"
-                                    >
-                                        {isEditingCode ? "Cancel" : "Edit"}
-                                    </button>
+                                    <div className="flex items-center gap-2">
+                                        <CopyButton
+                                            text={getCurrentFileContent()}
+                                            label="Copy"
+                                            size="sm"
+                                        />
+                                        <button
+                                            onClick={() => exportTerraformPlan(getCurrentFileContent(), selectedFile)}
+                                            className="text-xs text-slate-400 hover:text-slate-200 px-2 py-1 flex items-center gap-1"
+                                            title="Export file"
+                                        >
+                                            <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+                                            </svg>
+                                        </button>
+                                        <button
+                                            onClick={() => setIsEditingCode(!isEditingCode)}
+                                            className="text-xs text-indigo-400 hover:text-indigo-300 px-3 py-1"
+                                        >
+                                            {isEditingCode ? "Cancel" : "Edit"}
+                                        </button>
+                                    </div>
                                 </div>
 
                                 <div className="p-5">

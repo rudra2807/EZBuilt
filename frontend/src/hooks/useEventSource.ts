@@ -1,6 +1,6 @@
 /**
  * Custom hook for Server-Sent Events (SSE) connection
- * Handles connection, reconnection, and event parsing
+ * Handles connection, reconnection, and event parsing with automatic retry
  */
 
 import { useEffect, useRef, useState } from "react";
@@ -15,19 +15,40 @@ interface UseEventSourceOptions {
   onError?: (error: Error) => void;
   onComplete?: () => void;
   autoConnect?: boolean;
+  maxRetries?: number;
+  retryDelay?: number;
 }
 
 export const useEventSource = (
   url: string | null,
   options: UseEventSourceOptions = {},
 ) => {
-  const { onEvent, onError, onComplete, autoConnect = true } = options;
+  const {
+    onEvent,
+    onError,
+    onComplete,
+    autoConnect = true,
+    maxRetries = 3,
+    retryDelay = 1000,
+  } = options;
+
   const [isConnected, setIsConnected] = useState(false);
+  const [isReconnecting, setIsReconnecting] = useState(false);
   const [error, setError] = useState<Error | null>(null);
+  const [retryCount, setRetryCount] = useState(0);
+
   const eventSourceRef = useRef<EventSource | null>(null);
+  const retryTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+  const isCompletedRef = useRef(false);
 
   const connect = () => {
     if (!url) return;
+
+    // Clear any pending retry
+    if (retryTimeoutRef.current) {
+      clearTimeout(retryTimeoutRef.current);
+      retryTimeoutRef.current = null;
+    }
 
     // Close existing connection
     if (eventSourceRef.current) {
@@ -40,7 +61,9 @@ export const useEventSource = (
 
       eventSource.onopen = () => {
         setIsConnected(true);
+        setIsReconnecting(false);
         setError(null);
+        setRetryCount(0); // Reset retry count on successful connection
       };
 
       eventSource.onmessage = (event) => {
@@ -49,6 +72,7 @@ export const useEventSource = (
 
           // Handle completion event
           if (data.type === "complete") {
+            isCompletedRef.current = true;
             eventSource.close();
             setIsConnected(false);
             onComplete?.();
@@ -62,11 +86,36 @@ export const useEventSource = (
 
       eventSource.onerror = (err) => {
         console.error("SSE error:", err);
-        const error = new Error("Connection to server lost");
-        setError(error);
-        setIsConnected(false);
-        onError?.(error);
         eventSource.close();
+        setIsConnected(false);
+
+        // Don't retry if stream completed successfully
+        if (isCompletedRef.current) {
+          return;
+        }
+
+        // Attempt automatic reconnection
+        if (retryCount < maxRetries) {
+          const delay = retryDelay * Math.pow(2, retryCount); // Exponential backoff
+          setIsReconnecting(true);
+          setRetryCount((prev) => prev + 1);
+
+          console.log(
+            `Reconnecting in ${delay}ms (attempt ${retryCount + 1}/${maxRetries})...`,
+          );
+
+          retryTimeoutRef.current = setTimeout(() => {
+            connect();
+          }, delay);
+        } else {
+          // Max retries reached
+          const error = new Error(
+            "Connection lost. Maximum retry attempts reached.",
+          );
+          setError(error);
+          setIsReconnecting(false);
+          onError?.(error);
+        }
       };
     } catch (err) {
       const error = err instanceof Error ? err : new Error("Failed to connect");
@@ -76,15 +125,24 @@ export const useEventSource = (
   };
 
   const disconnect = () => {
+    // Clear any pending retry
+    if (retryTimeoutRef.current) {
+      clearTimeout(retryTimeoutRef.current);
+      retryTimeoutRef.current = null;
+    }
+
     if (eventSourceRef.current) {
       eventSourceRef.current.close();
       eventSourceRef.current = null;
       setIsConnected(false);
+      setIsReconnecting(false);
     }
   };
 
   useEffect(() => {
     if (autoConnect && url) {
+      isCompletedRef.current = false; // Reset completion flag
+      setRetryCount(0); // Reset retry count
       connect();
     }
 
@@ -96,7 +154,9 @@ export const useEventSource = (
 
   return {
     isConnected,
+    isReconnecting,
     error,
+    retryCount,
     connect,
     disconnect,
   };

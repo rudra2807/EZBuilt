@@ -16,6 +16,10 @@ from src.database.models import DeploymentStatus
 from src.database.repositories import DeploymentRepository
 from src.services.s3_service import download_prefix_to_tmp, S3ServiceError
 from src.services.aws_conn import assume_role
+from src.services.deployment_lock import DeploymentLockManager
+from src.services.terraform_exec import validate_terraform_from_s3
+from src.services import terraform_executor
+from src.services.terraform_utils import get_terraform_temp_dir
 from src.utilities.schemas import ValidationResult
 from src.utilities.text_utils import strip_ansi_codes
 
@@ -35,14 +39,16 @@ async def execute_terraform_apply(
     Execute Terraform apply in background task.
     
     Flow:
-    1. Update status to RUNNING
-    2. Download files from S3 to /tmp/{deployment_id}/
-    3. Assume AWS role
-    4. Run terraform init
-    5. Run terraform plan
-    6. Run terraform apply
-    7. Update status to SUCCESS or FAILED
-    8. Cleanup temp directory
+    1. Acquire execution lock for deployment
+    2. Update status to RUNNING
+    3. Download files from S3 to /tmp/{deployment_id}/
+    4. Assume AWS role
+    5. Run terraform init
+    6. Run terraform plan
+    7. Run terraform apply
+    8. Update status to SUCCESS or FAILED
+    9. Cleanup temp directory
+    10. Release execution lock
     
     Args:
         deployment_id: UUID of the deployment record
@@ -53,21 +59,28 @@ async def execute_terraform_apply(
         db: Database session
     """
     repo = DeploymentRepository(db)
-    import tempfile
-    import platform
     
-    # Use platform-appropriate temp directory
-    if platform.system() == 'Windows':
-        tmp_base = tempfile.gettempdir()
-    else:
-        tmp_base = "/tmp"
-    
-    tmp_dir = os.path.join(tmp_base, str(deployment_id))
+    tmp_dir = get_terraform_temp_dir('deploy', str(deployment_id))
     bucket = os.environ.get("EZBUILT_TERRAFORM_SOURCE_BUCKET") or os.environ.get("TERRAFORM_SOURCE_BUCKET")
     
     if not bucket:
         error_msg = "EZBUILT_TERRAFORM_SOURCE_BUCKET environment variable not set"
         logger.error(error_msg, extra={"deployment_id": str(deployment_id)})
+        await repo.update_status(
+            deployment_id,
+            DeploymentStatus.FAILED,
+            error_message=error_msg
+        )
+        return
+    
+    # Acquire execution lock
+    lock_manager = DeploymentLockManager.get_instance()
+    if not await lock_manager.acquire_lock(deployment_id, timeout=0):
+        error_msg = "Another operation is already in progress for this deployment"
+        logger.warning(
+            f"Cannot execute apply: deployment {deployment_id} already locked",
+            extra={"deployment_id": str(deployment_id)}
+        )
         await repo.update_status(
             deployment_id,
             DeploymentStatus.FAILED,
@@ -136,25 +149,17 @@ async def execute_terraform_apply(
             'AWS_SESSION_TOKEN': creds['SessionToken']
         })
 
-        # Terraform init
-        logger.info(
-            f"Running terraform init in {tmp_dir}",
-            extra={
-                "command": "terraform init",
-                "working_directory": tmp_dir,
-                "deployment_id": str(deployment_id)
-            }
-        )
-        init_result = subprocess.run(
-            ['terraform', 'init'],
-            cwd=tmp_dir,
+        # Terraform init - use centralized executor
+        operation_id = str(deployment_id)
+        init_result = terraform_executor.execute_terraform_init(
+            working_dir=tmp_dir,
             env=env,
-            capture_output=True,
-            text=True
+            operation_id=operation_id,
+            timeout=300
         )
 
-        if init_result.returncode != 0:
-            error = strip_ansi_codes(init_result.stderr or init_result.stdout)
+        if not init_result['success']:
+            error = init_result['output']
             logger.error(
                 f"Terraform init failed: {error}",
                 extra={"deployment_id": str(deployment_id), "error": error}
@@ -166,25 +171,17 @@ async def execute_terraform_apply(
             )
             return
 
-        # Terraform plan
-        logger.info(
-            f"Running terraform plan in {tmp_dir}",
-            extra={
-                "command": "terraform plan",
-                "working_directory": tmp_dir,
-                "deployment_id": str(deployment_id)
-            }
-        )
-        plan_result = subprocess.run(
-            ['terraform', 'plan', '-out=tfplan', '-no-color', '-input=false'],
-            cwd=tmp_dir,
+        # Terraform plan - use centralized executor
+        plan_result = terraform_executor.execute_terraform_plan(
+            working_dir=tmp_dir,
             env=env,
-            capture_output=True,
-            text=True
+            operation_id=operation_id,
+            timeout=300,
+            out_file='tfplan'
         )
 
-        if plan_result.returncode != 0:
-            error = strip_ansi_codes(plan_result.stderr or plan_result.stdout)
+        if not plan_result['success']:
+            error = plan_result['output']
             logger.error(
                 f"Terraform plan failed: {error}",
                 extra={"deployment_id": str(deployment_id), "error": error}
@@ -196,25 +193,17 @@ async def execute_terraform_apply(
             )
             return
 
-        # Terraform apply
-        logger.info(
-            f"Running terraform apply in {tmp_dir}",
-            extra={
-                "command": "terraform apply",
-                "working_directory": tmp_dir,
-                "deployment_id": str(deployment_id)
-            }
-        )
-        apply_result = subprocess.run(
-            ['terraform', 'apply', '-auto-approve', 'tfplan'],
-            cwd=tmp_dir,
+        # Terraform apply - use centralized executor
+        apply_result = terraform_executor.execute_terraform_apply(
+            working_dir=tmp_dir,
             env=env,
-            capture_output=True,
-            text=True
+            operation_id=operation_id,
+            timeout=600,
+            plan_file='tfplan'
         )
 
-        if apply_result.returncode == 0:
-            output = strip_ansi_codes(apply_result.stdout)
+        if apply_result['success']:
+            output = apply_result['output']
             logger.info(
                 f"Terraform apply succeeded for deployment {deployment_id}",
                 extra={
@@ -265,7 +254,7 @@ async def execute_terraform_apply(
             )
         else:
             # Apply failed - perform automatic rollback
-            error = strip_ansi_codes(apply_result.stderr or apply_result.stdout)
+            error = apply_result['output']
             logger.error(
                 f"Terraform apply failed: {error}",
                 extra={"deployment_id": str(deployment_id), "error": error}
@@ -312,27 +301,61 @@ async def execute_terraform_apply(
                 )
                 
                 # Run terraform destroy to clean up partial resources
-                destroy_result = subprocess.run(
-                    ['terraform', 'destroy', '-auto-approve'],
-                    cwd=tmp_dir,
+                destroy_result_dict = terraform_executor.execute_terraform_destroy(
+                    working_dir=tmp_dir,
                     env=env,
-                    capture_output=True,
-                    text=True,
-                    timeout=600  # 10 minute timeout for destroy
+                    operation_id=operation_id,
+                    timeout=600
                 )
                 
-                if destroy_result.returncode == 0:
+                if destroy_result_dict['success']:
                     logger.info(
                         f"Rollback successful for deployment {deployment_id}",
                         extra={"deployment_id": str(deployment_id)}
                     )
+                    
+                    # Upload clean terraform.tfstate to S3 after successful rollback
+                    # This prevents stale state from affecting future deployments
+                    tfstate_path = os.path.join(tmp_dir, "terraform.tfstate")
+                    if os.path.exists(tfstate_path):
+                        try:
+                            logger.info(
+                                f"Uploading clean terraform.tfstate to S3 after rollback",
+                                extra={
+                                    "deployment_id": str(deployment_id),
+                                    "s3_prefix": s3_prefix
+                                }
+                            )
+                            with open(tfstate_path, 'r') as f:
+                                tfstate_content = f.read()
+                            
+                            from src.services.s3_service import upload_terraform_files
+                            upload_terraform_files(
+                                bucket=bucket,
+                                prefix=s3_prefix,
+                                files={"terraform.tfstate": tfstate_content}
+                            )
+                            logger.info(
+                                f"Successfully uploaded clean terraform.tfstate after rollback",
+                                extra={"deployment_id": str(deployment_id)}
+                            )
+                        except Exception as state_upload_error:
+                            logger.error(
+                                f"Failed to upload clean terraform.tfstate after rollback: {str(state_upload_error)}",
+                                extra={
+                                    "deployment_id": str(deployment_id),
+                                    "error": str(state_upload_error)
+                                }
+                            )
+                            # Don't fail the rollback if state upload fails
+                    
                     await repo.update_status(
                         deployment_id,
                         DeploymentStatus.ROLLED_BACK,
                         error_message=f"Apply failed and resources were rolled back: {error}"
                     )
                 else:
-                    rollback_error = strip_ansi_codes(destroy_result.stderr or destroy_result.stdout)
+                    rollback_error = destroy_result_dict['output']
                     logger.error(
                         f"Rollback failed for deployment {deployment_id}: {rollback_error}",
                         extra={
@@ -390,6 +413,16 @@ async def execute_terraform_apply(
                         "error": str(cleanup_error)
                     }
                 )
+        
+        # Clear output queue
+        terraform_executor.clear_output_queue(str(deployment_id))
+        
+        # Release execution lock
+        await lock_manager.release_lock(deployment_id)
+        logger.info(
+            f"Released execution lock for deployment {deployment_id}",
+            extra={"deployment_id": str(deployment_id)}
+        )
 
 
 async def execute_terraform_destroy(
@@ -402,14 +435,16 @@ async def execute_terraform_destroy(
     Execute Terraform destroy in background task.
     
     Flow:
-    1. Update status to RUNNING
-    2. Get deployment details to find terraform_plan_id and s3_prefix
-    3. Download Terraform files from S3 to temp directory
-    4. Assume AWS role
-    5. Run terraform init
-    6. Run terraform destroy
-    7. Update status to DESTROYED or DESTROY_FAILED
-    8. Cleanup temp directory
+    1. Acquire execution lock for deployment
+    2. Update status to RUNNING
+    3. Get deployment details to find terraform_plan_id and s3_prefix
+    4. Download Terraform files from S3 to temp directory
+    5. Assume AWS role
+    6. Run terraform init
+    7. Run terraform destroy
+    8. Update status to DESTROYED or DESTROY_FAILED
+    9. Cleanup temp directory
+    10. Release execution lock
     
     Args:
         deployment_id: UUID of the deployment record
@@ -418,17 +453,24 @@ async def execute_terraform_destroy(
         db: Database session
     """
     repo = DeploymentRepository(db)
-    import tempfile
-    import platform
     
-    # Use platform-appropriate temp directory
-    if platform.system() == 'Windows':
-        tmp_base = tempfile.gettempdir()
-    else:
-        tmp_base = "/tmp"
-    
-    tmp_dir = os.path.join(tmp_base, str(deployment_id))
+    tmp_dir = get_terraform_temp_dir('deploy', str(deployment_id))
     bucket = os.environ.get("EZBUILT_TERRAFORM_SOURCE_BUCKET") or os.environ.get("TERRAFORM_SOURCE_BUCKET")
+    
+    # Acquire execution lock
+    lock_manager = DeploymentLockManager.get_instance()
+    if not await lock_manager.acquire_lock(deployment_id, timeout=0):
+        error_msg = "Another operation is already in progress for this deployment"
+        logger.warning(
+            f"Cannot execute destroy: deployment {deployment_id} already locked",
+            extra={"deployment_id": str(deployment_id)}
+        )
+        await repo.update_status(
+            deployment_id,
+            DeploymentStatus.DESTROY_FAILED,
+            error_message=error_msg
+        )
+        return
 
     try:
         logger.info(
@@ -511,25 +553,17 @@ async def execute_terraform_destroy(
             'AWS_SESSION_TOKEN': creds['SessionToken']
         })
         
-        # Terraform init
-        logger.info(
-            f"Running terraform init in {tmp_dir}",
-            extra={
-                "command": "terraform init",
-                "working_directory": tmp_dir,
-                "deployment_id": str(deployment_id)
-            }
-        )
-        init_result = subprocess.run(
-            ['terraform', 'init'],
-            cwd=tmp_dir,
+        # Terraform init - use centralized executor
+        operation_id = str(deployment_id)
+        init_result = terraform_executor.execute_terraform_init(
+            working_dir=tmp_dir,
             env=env,
-            capture_output=True,
-            text=True
+            operation_id=operation_id,
+            timeout=300
         )
 
-        if init_result.returncode != 0:
-            error = strip_ansi_codes(init_result.stderr or init_result.stdout)
+        if not init_result['success']:
+            error = init_result['output']
             logger.error(
                 f"Terraform init failed: {error}",
                 extra={"deployment_id": str(deployment_id), "error": error}
@@ -541,25 +575,16 @@ async def execute_terraform_destroy(
             )
             return
 
-        # Terraform destroy
-        logger.info(
-            f"Running terraform destroy in {tmp_dir}",
-            extra={
-                "command": "terraform destroy",
-                "working_directory": tmp_dir,
-                "deployment_id": str(deployment_id)
-            }
-        )
-        destroy_result = subprocess.run(
-            ['terraform', 'destroy', '-auto-approve', '-no-color', '-input=false'],
-            cwd=tmp_dir,
+        # Terraform destroy - use centralized executor
+        destroy_result = terraform_executor.execute_terraform_destroy(
+            working_dir=tmp_dir,
             env=env,
-            capture_output=True,
-            text=True
+            operation_id=operation_id,
+            timeout=600
         )
 
-        if destroy_result.returncode == 0:
-            output = strip_ansi_codes(destroy_result.stdout)
+        if destroy_result['success']:
+            output = destroy_result['output']
             logger.info(
                 f"Terraform destroy succeeded for deployment {deployment_id}",
                 extra={
@@ -573,7 +598,7 @@ async def execute_terraform_destroy(
                 output=output
             )
         else:
-            error = strip_ansi_codes(destroy_result.stderr or destroy_result.stdout)
+            error = destroy_result['output']
             logger.error(
                 f"Terraform destroy failed: {error}",
                 extra={"deployment_id": str(deployment_id), "error": error}
@@ -617,102 +642,13 @@ async def execute_terraform_destroy(
                         "error": str(cleanup_error)
                     }
                 )
-
-
-def validate_terraform_from_s3(
-    bucket: str,
-    s3_prefix: str,
-    plan_id: str
-) -> ValidationResult:
-    """
-    Validate Terraform code by downloading from S3 to isolated /tmp directory.
-    
-    Flow:
-    1. Create isolated /tmp/{plan_id}/ directory
-    2. Download files from S3 using download_prefix_to_tmp()
-    3. Run terraform init -backend=false
-    4. Run terraform validate
-    5. Clean up /tmp directory (in finally block)
-    6. Return validation result
-    
-    Args:
-        bucket: S3 bucket name
-        s3_prefix: S3 prefix to download from (e.g., "user123/plan456/v1/")
-        plan_id: Unique plan ID for creating isolated tmp directory
-    
-    Returns:
-        ValidationResult with valid flag and error messages
-    
-    Note:
-        The /tmp directory is always cleaned up, even if validation fails.
-    """
-    tmp_dir = f"/tmp/{plan_id}"
-    
-    try:
-        # Ensure clean directory (remove if exists)
-        if os.path.exists(tmp_dir):
-            logger.info(f"Removing existing directory: {tmp_dir}")
-            shutil.rmtree(tmp_dir)
         
-        # Download files from S3
-        logger.info(f"Downloading files from s3://{bucket}/{s3_prefix} to {tmp_dir}")
-        try:
-            downloaded_files = download_prefix_to_tmp(bucket, s3_prefix, tmp_dir)
-            logger.info(f"Downloaded {len(downloaded_files)} files")
-        except S3ServiceError as e:
-            logger.error(f"S3 download failed: {str(e)}")
-            return ValidationResult(
-                valid=False,
-                errors=f"Failed to download files from S3: {str(e)}"
-            )
+        # Clear output queue
+        terraform_executor.clear_output_queue(str(deployment_id))
         
-        # Run terraform init -backend=false
-        logger.info(f"Running terraform init in {tmp_dir}")
-        init_result = subprocess.run(
-            ['terraform', 'init', '-backend=false'],
-            cwd=tmp_dir,
-            capture_output=True,
-            text=True
+        # Release execution lock
+        await lock_manager.release_lock(deployment_id)
+        logger.info(
+            f"Released execution lock for deployment {deployment_id}",
+            extra={"deployment_id": str(deployment_id)}
         )
-        
-        if init_result.returncode != 0:
-            logger.error(f"Terraform init failed: {init_result.stderr}")
-            return ValidationResult(
-                valid=False,
-                errors=strip_ansi_codes(init_result.stderr or init_result.stdout)
-            )
-        
-        # Run terraform validate
-        logger.info(f"Running terraform validate in {tmp_dir}")
-        validate_result = subprocess.run(
-            ['terraform', 'validate'],
-            cwd=tmp_dir,
-            capture_output=True,
-            text=True
-        )
-        
-        if validate_result.returncode != 0:
-            logger.error(f"Terraform validate failed: {validate_result.stderr}")
-            return ValidationResult(
-                valid=False,
-                errors=strip_ansi_codes(validate_result.stderr or validate_result.stdout)
-            )
-        
-        logger.info("Terraform validation successful")
-        return ValidationResult(valid=True, errors=None)
-    
-    except Exception as e:
-        logger.error(f"Validation error: {str(e)}")
-        return ValidationResult(
-            valid=False,
-            errors=f"Validation error: {str(e)}"
-        )
-    finally:
-        # Always clean up tmp directory
-        if os.path.exists(tmp_dir):
-            logger.info(f"Cleaning up {tmp_dir}")
-            try:
-                shutil.rmtree(tmp_dir)
-                logger.info(f"Successfully cleaned up {tmp_dir}")
-            except Exception as cleanup_error:
-                logger.error(f"Failed to clean up {tmp_dir}: {str(cleanup_error)}")

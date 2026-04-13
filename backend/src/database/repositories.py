@@ -311,3 +311,34 @@ class DeploymentRepository:
             .limit(limit)
         )
         return result.scalars().all()
+    
+    async def get_running_deployments_for_plan(
+        self,
+        terraform_plan_id: uuid.UUID,
+        user_id: str
+    ) -> List['Deployment']:
+        """
+        Get deployments for a plan that are currently executing.
+        
+        Returns deployments where terraform_plan_id matches and status is
+        RUNNING or ROLLING_BACK (indicating active operations).
+        
+        Args:
+            terraform_plan_id: UUID of the terraform plan
+            user_id: User ID for isolation
+        
+        Returns:
+            List of deployments that are currently running
+        """
+        from .models import Deployment, DeploymentStatus
+        
+        result = await self.session.execute(
+            select(Deployment)
+            .where(Deployment.terraform_plan_id == terraform_plan_id)
+            .where(Deployment.user_id == user_id)
+            .where(Deployment.status.in_([
+                DeploymentStatus.RUNNING,
+                DeploymentStatus.ROLLING_BACK
+            ]))
+        )
+        return result.scalars().all()

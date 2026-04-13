@@ -360,6 +360,12 @@ export default function DeployPage() {
             return { text: "Deployment succeeded", tone: "success" as const };
         if (deploymentStatus === "failed")
             return { text: "Deployment failed", tone: "error" as const };
+        if (deploymentStatus === "rolled_back")
+            return { text: "Deployment rolled back", tone: "error" as const };
+        if (deploymentStatus === "rollback_failed")
+            return { text: "Rollback failed", tone: "error" as const };
+        if (deploymentStatus === "rolling_back")
+            return { text: "Rolling back...", tone: "running" as const };
         if (deploymentStatus === "started" || deploymentStatus === "running")
             return { text: "Deployment in progress", tone: "running" as const };
         return { text: "Ready to deploy", tone: "idle" as const };
@@ -384,7 +390,7 @@ export default function DeployPage() {
         !!awsConnectionId &&
         !!user &&
         !startingDeployment &&
-        (!deploymentId || deploymentStatus === 'destroyed' || deploymentStatus === 'destroy_failed') &&  // Can deploy if no deployment OR after destroy
+        (!deploymentId || ['destroyed', 'destroy_failed', 'failed', 'rolled_back', 'rollback_failed'].includes(deploymentStatus || '')) &&  // Can deploy if no deployment OR after terminal state
         (!plan.validation || plan.validation.valid);
 
     const canDestroy =
@@ -399,7 +405,7 @@ export default function DeployPage() {
         canDeploy,
         canDestroy,
         hasDeploymentId: !!deploymentId,
-        statusCheck: deploymentStatus === 'destroyed' || deploymentStatus === 'destroy_failed'
+        statusCheck: ['destroyed', 'destroy_failed', 'failed', 'rolled_back', 'rollback_failed'].includes(deploymentStatus || '')
     });
 
     // Keyboard shortcuts
@@ -807,6 +813,19 @@ export default function DeployPage() {
                                             for this plan.
                                         </p>
                                     )}
+                                {deploymentStatus === "rolled_back" && (
+                                    <p className="text-xs text-blue-200">
+                                        Deployment failed and partial resources were automatically rolled back.
+                                        You can adjust your Terraform code or AWS configuration and deploy again.
+                                    </p>
+                                )}
+                                {deploymentStatus === "rollback_failed" && (
+                                    <p className="text-xs text-red-200">
+                                        Deployment failed and automatic rollback also failed.
+                                        WARNING: Partial resources may still exist in AWS. Please check your AWS console
+                                        and manually clean up resources before deploying again.
+                                    </p>
+                                )}
                                 {deploymentStatus === "failed" ||
                                     deploymentStatus === "destroy_failed" ? (
                                     <p className="text-xs text-amber-200">

@@ -4,8 +4,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 import os
 import logging
 
-from src.services.deployment_service import validate_terraform_from_s3
-from src.services.terraform_exec import validate_terraform
+from src.services.terraform_exec import validate_terraform_from_s3, validate_terraform
 from src.services.structure_requirements import generate_terraform_code, structure_requirements
 from src.services.terraform_store import get_terraform_plan_from_db
 from src.services.s3_service import upload_terraform_files, S3ServiceError

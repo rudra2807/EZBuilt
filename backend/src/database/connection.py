@@ -9,13 +9,20 @@ DATABASE_URL = os.getenv(
 )
 
 # Create async engine
-engine = create_async_engine(
-    DATABASE_URL,
-    echo=True,  # Set to False in production
-    pool_pre_ping=True,
-    pool_size=2,
-    max_overflow=2
-)
+# SQLite doesn't support pool_size and max_overflow
+if DATABASE_URL.startswith("sqlite"):
+    engine = create_async_engine(
+        DATABASE_URL,
+        echo=True,  # Set to False in production
+    )
+else:
+    engine = create_async_engine(
+        DATABASE_URL,
+        echo=True,  # Set to False in production
+        pool_pre_ping=True,
+        pool_size=2,
+        max_overflow=2
+    )
 
 # Create async session factory
 AsyncSessionLocal = async_sessionmaker(

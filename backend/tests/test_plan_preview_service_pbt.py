@@ -50,6 +50,7 @@ def test_any_failure_returns_valid_result(error_message):
             role_arn="arn:aws:iam::123456789012:role/TestRole",
             external_id="ext-id",
             bucket="test-bucket",
+            plan_id="test-plan-789",
         )
     assert result.success is False
     assert len(result.plan_output) > 0

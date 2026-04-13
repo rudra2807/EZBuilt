@@ -1,8 +1,14 @@
 import os
 import subprocess
+import shutil
+import logging
 
 from src.utilities.schemas import ValidationResult
 from src.utilities.text_utils import strip_ansi_codes
+from src.services.s3_service import download_prefix_to_tmp, S3ServiceError
+from src.services.terraform_utils import get_terraform_temp_dir
+
+logger = logging.getLogger(__name__)
 
 BASE_DEPLOYMENT_DIR = os.path.join(os.getcwd(), "deployments")
 
@@ -67,14 +73,14 @@ def validate_terraform_from_s3(
     plan_id: str
 ) -> ValidationResult:
     """
-    Validate Terraform code by downloading from S3 to isolated /tmp directory.
+    Validate Terraform code by downloading from S3 to isolated temp directory.
     
     Flow:
-    1. Create isolated /tmp/{plan_id}/ directory
+    1. Create isolated {tmp_base}/terraform-validate-{plan_id}/ directory
     2. Download files from S3 using download_prefix_to_tmp()
     3. Run terraform init -backend=false
     4. Run terraform validate
-    5. Clean up /tmp directory (in finally block)
+    5. Clean up temp directory (in finally block)
     6. Return validation result
     
     Args:
@@ -86,14 +92,9 @@ def validate_terraform_from_s3(
         ValidationResult with valid flag and error messages
     
     Note:
-        The /tmp directory is always cleaned up, even if validation fails.
+        The temp directory is always cleaned up, even if validation fails.
     """
-    import shutil
-    import logging
-    from src.services.s3_service import download_prefix_to_tmp, S3ServiceError
-    
-    logger = logging.getLogger(__name__)
-    tmp_dir = f"/tmp/{plan_id}"
+    tmp_dir = get_terraform_temp_dir('validate', plan_id)
     
     try:
         # Ensure clean directory (remove if exists)

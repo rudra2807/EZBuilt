@@ -198,12 +198,14 @@ def test_plan_preview_service_cleans_up_on_success(
         role_arn="arn:aws:iam::123456789012:role/TestRole",
         external_id="ext-id",
         bucket="test-bucket",
+        plan_id="test-plan-123",
     )
 
     assert result.success is True
     mock_rmtree.assert_called_once()
     cleaned_path = mock_rmtree.call_args[0][0]
-    assert cleaned_path.startswith("/tmp/preview-")
+    # Platform-agnostic check: path should contain terraform-preview-
+    assert "terraform-preview-" in cleaned_path
 
 
 @patch("src.services.plan_preview_service.shutil.rmtree")
@@ -230,13 +232,15 @@ def test_plan_preview_service_cleans_up_on_failure(
         role_arn="arn:aws:iam::123456789012:role/TestRole",
         external_id="ext-id",
         bucket="test-bucket",
+        plan_id="test-plan-456",
     )
 
     assert result.success is False
     assert "Error" in result.plan_output
     mock_rmtree.assert_called_once()
     cleaned_path = mock_rmtree.call_args[0][0]
-    assert cleaned_path.startswith("/tmp/preview-")
+    # Platform-agnostic check: path should contain terraform-preview-
+    assert "terraform-preview-" in cleaned_path
 
 
 # ---------------------------------------------------------------------------

@@ -17,6 +17,7 @@ from pydantic import BaseModel
 
 from src.services.aws_conn import assume_role
 from src.services.s3_service import download_prefix_to_tmp
+from src.services.terraform_utils import get_terraform_temp_dir
 from src.utilities.text_utils import strip_ansi_codes
 
 logger = logging.getLogger(__name__)
@@ -34,13 +35,14 @@ def preview_terraform_plan(
     role_arn: str,
     external_id: str,
     bucket: str,
+    plan_id: str,
 ) -> PlanPreviewResult:
     """
     Run `terraform plan` in an isolated temp directory and return the output.
 
     Flow:
     1. Download all files (including terraform.tfstate if present) from S3
-       into /tmp/preview-{uuid4}
+       into {tmp_base}/terraform-preview-{plan_id}
     2. Assume the IAM role
     3. Run terraform init (with shared 120s deadline)
     4. Run terraform plan -no-color -input=false (with remaining deadline)
@@ -52,11 +54,12 @@ def preview_terraform_plan(
         role_arn: IAM role ARN to assume
         external_id: External ID for role assumption
         bucket: S3 bucket name
+        plan_id: Unique identifier for the plan operation
 
     Returns:
         PlanPreviewResult with success flag and plan output text
     """
-    tmp_dir = f"/tmp/preview-{uuid.uuid4()}"
+    tmp_dir = get_terraform_temp_dir('preview', plan_id)
 
     try:
         # Download files from S3 (including terraform.tfstate if present)

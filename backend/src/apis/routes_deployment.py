@@ -10,6 +10,7 @@ All endpoints enforce user isolation through JWT-based authentication.
 """
 
 import os
+import logging
 
 from fastapi import APIRouter, HTTPException, Depends, BackgroundTasks
 from fastapi.responses import StreamingResponse
@@ -28,10 +29,52 @@ from src.database.repositories import (
 from src.database.models import DeploymentStatus, IntegrationStatus
 from src.services.deployment_service import execute_terraform_apply, execute_terraform_destroy
 from src.services.plan_preview_service import preview_terraform_plan
+
+logger = logging.getLogger(__name__)
 from src.services.plan_preview_streaming import stream_terraform_plan_async
 from src.services.deployment_streaming import stream_terraform_deployment_async
+from src.services.deployment_lock import DeploymentLockManager
 
 router = APIRouter(prefix="/api", tags=["deployment"])
+
+
+# ============================================
+# HELPER FUNCTIONS
+# ============================================
+
+def validate_deployment_status(deployment: 'Deployment', operation: str) -> tuple[bool, str | None]:
+    """
+    Validate if a deployment status allows the requested operation.
+    
+    Args:
+        deployment: Deployment object to validate
+        operation: Operation type ('deploy', 'destroy', 'apply', 'destroy_stream')
+    
+    Returns:
+        Tuple of (is_valid, error_message):
+        - is_valid: True if operation can proceed, False otherwise
+        - error_message: None if valid, error message string if invalid
+    """
+    status = deployment.status
+    
+    if operation == 'apply':
+        # Apply stream can view any deployment (for viewing logs of completed/failed deployments)
+        # The actual execution will only start if status is STARTED
+        return True, None
+    
+    elif operation == 'destroy':
+        # Destroy operation requires deployment to be in SUCCESS or DESTROY_FAILED status
+        if status not in [DeploymentStatus.SUCCESS, DeploymentStatus.DESTROY_FAILED]:
+            return False, f"Cannot destroy deployment: current status is {status.value}, must be success or destroy_failed"
+        return True, None
+    
+    elif operation == 'destroy_stream':
+        # Destroy stream can view any deployment (for viewing logs)
+        # The actual execution will only start if status is STARTED or RUNNING
+        return True, None
+    
+    # Unknown operation
+    return False, f"Unknown operation: {operation}"
 
 
 # ============================================
@@ -193,13 +236,38 @@ async def deploy(
             detail=f"AWS connection status is {aws_conn.status.value}, must be connected"
         )
     
-    # Create deployment record
+    # Check for concurrent operations on the same plan
     deployment_repo = DeploymentRepository(db)
+    running_deployments = await deployment_repo.get_running_deployments_for_plan(
+        terraform_plan_id=request.terraform_plan_id,
+        user_id=user_id
+    )
+    
+    if running_deployments:
+        # Get the status of the first running deployment
+        running_status = running_deployments[0].status.value
+        raise HTTPException(
+            status_code=409,
+            detail=f"Cannot start deployment: another deployment for this plan is currently running (status: {running_status})"
+        )
+    
+    # Note: Deployments with ROLLED_BACK, FAILED, or DESTROY_FAILED status can be re-deployed
+    # by creating a new deployment record. The old deployment record remains for audit purposes.
+    
+    # Create deployment record
     deployment = await deployment_repo.create(
         user_id=user_id,
         terraform_plan_id=request.terraform_plan_id,
         aws_connection_id=request.aws_connection_id
     )
+    
+    # Check if deployment is already locked
+    lock_manager = DeploymentLockManager.get_instance()
+    if lock_manager.is_locked(deployment.id):
+        raise HTTPException(
+            status_code=409,
+            detail="Another operation is already in progress for this deployment"
+        )
     
     # Enqueue background task
     background_tasks.add_task(
@@ -278,10 +346,20 @@ async def destroy(
                 detail="Deployment not found"
             )
     
-    if deployment.status != DeploymentStatus.SUCCESS:
+    # Validate deployment status
+    is_valid, error_message = validate_deployment_status(deployment, 'destroy')
+    if not is_valid:
         raise HTTPException(
-            status_code=400,
-            detail=f"Cannot destroy deployment with status {deployment.status.value}, must be success"
+            status_code=409,
+            detail=error_message
+        )
+    
+    # Check if deployment is already locked
+    lock_manager = DeploymentLockManager.get_instance()
+    if lock_manager.is_locked(request.deployment_id):
+        raise HTTPException(
+            status_code=409,
+            detail="Another operation is already in progress for this deployment"
         )
     
     # Update status to STARTED
@@ -456,6 +534,7 @@ async def terraform_plan_preview(
         role_arn=aws_conn.role_arn,
         external_id=aws_conn.external_id,
         bucket=bucket,
+        plan_id=str(request.terraform_plan_id),
     )
 
     return PlanPreviewResponse(success=result.success, plan_output=result.plan_output)
@@ -555,6 +634,7 @@ async def terraform_plan_stream(
                 role_arn=aws_conn.role_arn,
                 external_id=aws_conn.external_id,
                 bucket=bucket,
+                plan_id=terraform_plan_id,
             ):
                 # Format as SSE event
                 yield f"data: {json.dumps(event)}\n\n"
@@ -649,6 +729,99 @@ async def deployment_stream(
             status_code=404,
             detail="AWS connection not found for this deployment"
         )
+    
+    # Validate deployment status for the requested operation
+    if operation == 'apply':
+        is_valid, error_message = validate_deployment_status(deployment, 'apply')
+    else:  # operation == 'destroy'
+        is_valid, error_message = validate_deployment_status(deployment, 'destroy_stream')
+    
+    if not is_valid:
+        raise HTTPException(
+            status_code=409,
+            detail=error_message
+        )
+    
+    # Check if deployment is already locked (background task running)
+    lock_manager = DeploymentLockManager.get_instance()
+    is_locked = lock_manager.is_locked(deployment_uuid)
+    
+    # Define terminal states that should not trigger new execution
+    terminal_states = [
+        DeploymentStatus.SUCCESS,
+        DeploymentStatus.FAILED,
+        DeploymentStatus.ROLLED_BACK,
+        DeploymentStatus.ROLLBACK_FAILED,
+        DeploymentStatus.DESTROYED,
+        DeploymentStatus.DESTROY_FAILED
+    ]
+    
+    # If deployment is in terminal state, return stored output immediately
+    if deployment.status in terminal_states:
+        logger.info(f"Deployment {deployment_id} is in terminal state {deployment.status.value}, returning stored output")
+        
+        async def terminal_event_generator():
+            """Generate SSE events from stored deployment output"""
+            # Send status event
+            yield f"data: {json.dumps({'type': 'status', 'message': f'Deployment {deployment.status.value}'})}\n\n"
+            
+            # Send stored output if available
+            if deployment.output:
+                lines = deployment.output.split('\n')
+                for line in lines:
+                    if line.strip():
+                        yield f"data: {json.dumps({'type': 'output', 'line': line, 'line_type': 'default'})}\n\n"
+            
+            # Send error message if available
+            if deployment.error_message:
+                yield f"data: {json.dumps({'type': 'error', 'message': deployment.error_message})}\n\n"
+            
+            # Send complete event
+            success = deployment.status in [DeploymentStatus.SUCCESS, DeploymentStatus.DESTROYED]
+            yield f"data: {json.dumps({'type': 'complete', 'success': success})}\n\n"
+        
+        return StreamingResponse(
+            terminal_event_generator(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "Connection": "keep-alive",
+                "X-Accel-Buffering": "no",
+            }
+        )
+    
+    # Only trigger background task if deployment is in STARTED status and not locked
+    if not is_locked and deployment.status == DeploymentStatus.STARTED:
+        logger.info(f"No background task running for deployment {deployment_id}, triggering one")
+        
+        # Trigger background task based on operation using asyncio.create_task
+        import asyncio
+        if operation == 'apply':
+            asyncio.create_task(
+                execute_terraform_apply(
+                    deployment_id=deployment.id,
+                    terraform_plan_id=plan.id,
+                    s3_prefix=plan.s3_prefix,
+                    role_arn=aws_conn.role_arn,
+                    external_id=aws_conn.external_id,
+                    db=db
+                )
+            )
+        else:  # destroy
+            asyncio.create_task(
+                execute_terraform_destroy(
+                    deployment_id=deployment.id,
+                    role_arn=aws_conn.role_arn,
+                    external_id=aws_conn.external_id,
+                    db=db
+                )
+            )
+        
+        # Give the background task a moment to start
+        await asyncio.sleep(0.5)
+    elif is_locked:
+        # Deployment is already running, just connect to the stream
+        logger.info(f"Deployment {deployment_id} is already running, connecting to stream")
     
     # Resolve S3 bucket
     bucket = os.environ.get("EZBUILT_TERRAFORM_SOURCE_BUCKET")

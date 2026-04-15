@@ -5,17 +5,19 @@ import { useSearchParams, useRouter } from "next/navigation";
 import { TerminalOutput, TerminalLine } from "@/components/TerminalOutput";
 import { useEventSource, SSEEvent } from "@/hooks/useEventSource";
 import { SkeletonLoader } from "@/components/SkeletonLoader";
-import { TerminalEmptyState } from "@/components/EmptyState";
 import { CopyButton } from "@/components/CopyButton";
 import { ErrorMessage } from "@/components/ErrorMessage";
 import { useCommonShortcuts } from "@/hooks/useKeyboardShortcut";
+import { DeploymentStatus } from "@/types/deployment";
+import { getErrorMessage } from "@/lib/errors";
+import { useAuth } from "../context/AuthContext";
 
 // TerraformPlan type definition
 type TerraformPlan = {
     user_id: string;
     terraformId: string;
     requirements: string;
-    structured_requirements?: any;
+    structured_requirements?: unknown;
     terraformCode: string;
     terraform_files?: Record<string, string>;
     s3_prefix?: string;
@@ -63,8 +65,7 @@ async function loadTerraformPlanFromApi(
         updatedAt: data.updatedAt,
         latest_deployment: data.latest_deployment ?? null,
     };
-}
-import { useAuth } from "../context/AuthContext";
+};
 
 const API_BASE_URL =
     process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:8000";
@@ -220,10 +221,10 @@ export default function DeployPage() {
                         }
                     }
                 }
-            } catch (err: any) {
+            } catch (error: unknown) {
                 if (!cancelled) {
                     setPlanError(
-                        err.message || "Failed to load Terraform plan."
+                        getErrorMessage(error, "Failed to load Terraform plan.")
                     );
                 }
             } finally {
@@ -280,9 +281,9 @@ export default function DeployPage() {
             const url = `${API_BASE_URL}/api/deployment-stream?deployment_id=${depId}&operation=apply&user_id=${encodeURIComponent(user.sub)}`;
             setStreamUrl(url);
             setIsStreaming(true);
-        } catch (err: any) {
+        } catch (error: unknown) {
             setDeploymentError(
-                err.message || "Unexpected error while starting deployment."
+                getErrorMessage(error, "Unexpected error while starting deployment.")
             );
         } finally {
             setStartingDeployment(false);
@@ -329,9 +330,9 @@ export default function DeployPage() {
             const url = `${API_BASE_URL}/api/deployment-stream?deployment_id=${depId}&operation=destroy&user_id=${encodeURIComponent(user.sub)}`;
             setStreamUrl(url);
             setIsStreaming(true);
-        } catch (err: any) {
+        } catch (error: unknown) {
             setDeploymentError(
-                err.message || "Unexpected error while starting destroy."
+                getErrorMessage(error, "Unexpected error while starting destroy.")
             );
         } finally {
             setStartingDestroy(false);
@@ -474,8 +475,8 @@ export default function DeployPage() {
 
             setIsEditingCode(false);
             setEditSuccess("Terraform code updated and revalidated.");
-        } catch (err: any) {
-            setEditError(err.message || "Error while saving edited code.");
+        } catch (error: unknown) {
+            setEditError(getErrorMessage(error, "Error while saving edited code."));
         } finally {
             setSavingEdit(false);
         }
@@ -795,7 +796,7 @@ export default function DeployPage() {
 
                                     {!deploymentLines.length && !deploymentId && (
                                         <p className="text-xs text-slate-500 text-center mt-4">
-                                            Click "Deploy to AWS" on the left to start Terraform apply
+                                            Click &quot;Deploy to AWS&quot; on the left to start Terraform apply
                                         </p>
                                     )}
                                 </div>

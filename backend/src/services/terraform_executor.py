@@ -12,13 +12,11 @@ Key Features:
 - Prevents duplicate executions and unlimited thread creation
 """
 
-import os
 import logging
 import subprocess
-import time
 import queue
 import threading
-from typing import Dict, Any, Optional, Generator
+from typing import Dict, Any, Optional
 from concurrent.futures import ThreadPoolExecutor
 from src.utilities.text_utils import strip_ansi_codes
 
@@ -31,6 +29,72 @@ _global_executor = ThreadPoolExecutor(max_workers=5)
 # Output storage: deployment_id -> queue of output lines
 _output_queues: Dict[str, queue.Queue] = {}
 _output_locks = threading.Lock()
+
+
+def _execute_terraform_command(
+    command: list[str],
+    *,
+    working_dir: str,
+    env: Dict[str, str],
+    operation_id: str,
+    timeout: int,
+    source: str,
+    log_label: str,
+) -> Dict[str, Any]:
+    """Run a terraform command with shared streaming/error handling."""
+    logger.info(f"Running {log_label} in {working_dir}", extra={"operation_id": operation_id})
+
+    output_queue = get_output_queue(operation_id)
+    full_output = []
+
+    try:
+        process = subprocess.Popen(
+            command,
+            cwd=working_dir,
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1,
+        )
+
+        if process.stdout:
+            for line in process.stdout:
+                clean_line = strip_ansi_codes(line.rstrip())
+                full_output.append(clean_line)
+                output_queue.put({'type': 'output', 'line': clean_line, 'source': source})
+
+        process.wait(timeout=timeout)
+
+        success = process.returncode == 0
+        output_text = '\n'.join(full_output)
+
+        if not success:
+            logger.error(f"{log_label} failed: {output_text}", extra={"operation_id": operation_id})
+
+        return {
+            'success': success,
+            'returncode': process.returncode,
+            'output': output_text
+        }
+
+    except subprocess.TimeoutExpired:
+        logger.error(f"{log_label} timed out after {timeout} seconds", extra={"operation_id": operation_id})
+        if process:
+            process.kill()
+        return {
+            'success': False,
+            'returncode': -1,
+            'output': f"{log_label} timed out after {timeout} seconds"
+        }
+
+    except Exception as e:
+        logger.error(f"Unexpected error during {log_label}: {str(e)}", extra={"operation_id": operation_id}, exc_info=True)
+        return {
+            'success': False,
+            'returncode': -1,
+            'output': f"Unexpected error: {str(e)}"
+        }
 
 
 def get_output_queue(operation_id: str) -> queue.Queue:
@@ -79,60 +143,15 @@ def execute_terraform_init(
     Returns:
         Dict with keys: success (bool), returncode (int), output (str)
     """
-    logger.info(f"Running terraform init in {working_dir}", extra={"operation_id": operation_id})
-    
-    output_queue = get_output_queue(operation_id)
-    full_output = []
-    
-    try:
-        process = subprocess.Popen(
-            ["terraform", "init"],
-            cwd=working_dir,
-            env=env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            bufsize=1,
-        )
-        
-        # Stream output line-by-line
-        if process.stdout:
-            for line in process.stdout:
-                clean_line = strip_ansi_codes(line.rstrip())
-                full_output.append(clean_line)
-                output_queue.put({'type': 'output', 'line': clean_line, 'source': 'init'})
-        
-        process.wait(timeout=timeout)
-        
-        success = process.returncode == 0
-        output_text = '\n'.join(full_output)
-        
-        if not success:
-            logger.error(f"Terraform init failed: {output_text}", extra={"operation_id": operation_id})
-        
-        return {
-            'success': success,
-            'returncode': process.returncode,
-            'output': output_text
-        }
-    
-    except subprocess.TimeoutExpired:
-        logger.error(f"Terraform init timed out after {timeout} seconds", extra={"operation_id": operation_id})
-        if process:
-            process.kill()
-        return {
-            'success': False,
-            'returncode': -1,
-            'output': f"Terraform init timed out after {timeout} seconds"
-        }
-    
-    except Exception as e:
-        logger.error(f"Unexpected error during terraform init: {str(e)}", extra={"operation_id": operation_id}, exc_info=True)
-        return {
-            'success': False,
-            'returncode': -1,
-            'output': f"Unexpected error: {str(e)}"
-        }
+    return _execute_terraform_command(
+        ["terraform", "init"],
+        working_dir=working_dir,
+        env=env,
+        operation_id=operation_id,
+        timeout=timeout,
+        source="init",
+        log_label="terraform init",
+    )
 
 
 def execute_terraform_plan(
@@ -159,60 +178,15 @@ def execute_terraform_plan(
     if out_file:
         command.extend(["-out", out_file])
     
-    logger.info(f"Running terraform plan in {working_dir}", extra={"operation_id": operation_id})
-    
-    output_queue = get_output_queue(operation_id)
-    full_output = []
-    
-    try:
-        process = subprocess.Popen(
-            command,
-            cwd=working_dir,
-            env=env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            bufsize=1,
-        )
-        
-        # Stream output line-by-line
-        if process.stdout:
-            for line in process.stdout:
-                clean_line = strip_ansi_codes(line.rstrip())
-                full_output.append(clean_line)
-                output_queue.put({'type': 'output', 'line': clean_line, 'source': 'plan'})
-        
-        process.wait(timeout=timeout)
-        
-        success = process.returncode == 0
-        output_text = '\n'.join(full_output)
-        
-        if not success:
-            logger.error(f"Terraform plan failed: {output_text}", extra={"operation_id": operation_id})
-        
-        return {
-            'success': success,
-            'returncode': process.returncode,
-            'output': output_text
-        }
-    
-    except subprocess.TimeoutExpired:
-        logger.error(f"Terraform plan timed out after {timeout} seconds", extra={"operation_id": operation_id})
-        if process:
-            process.kill()
-        return {
-            'success': False,
-            'returncode': -1,
-            'output': f"Terraform plan timed out after {timeout} seconds"
-        }
-    
-    except Exception as e:
-        logger.error(f"Unexpected error during terraform plan: {str(e)}", extra={"operation_id": operation_id}, exc_info=True)
-        return {
-            'success': False,
-            'returncode': -1,
-            'output': f"Unexpected error: {str(e)}"
-        }
+    return _execute_terraform_command(
+        command,
+        working_dir=working_dir,
+        env=env,
+        operation_id=operation_id,
+        timeout=timeout,
+        source="plan",
+        log_label="terraform plan",
+    )
 
 
 def execute_terraform_apply(
@@ -240,60 +214,15 @@ def execute_terraform_apply(
     else:
         command = ["terraform", "apply", "-auto-approve", "-no-color", "-input=false"]
     
-    logger.info(f"Running terraform apply in {working_dir}", extra={"operation_id": operation_id})
-    
-    output_queue = get_output_queue(operation_id)
-    full_output = []
-    
-    try:
-        process = subprocess.Popen(
-            command,
-            cwd=working_dir,
-            env=env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            bufsize=1,
-        )
-        
-        # Stream output line-by-line
-        if process.stdout:
-            for line in process.stdout:
-                clean_line = strip_ansi_codes(line.rstrip())
-                full_output.append(clean_line)
-                output_queue.put({'type': 'output', 'line': clean_line, 'source': 'apply'})
-        
-        process.wait(timeout=timeout)
-        
-        success = process.returncode == 0
-        output_text = '\n'.join(full_output)
-        
-        if not success:
-            logger.error(f"Terraform apply failed: {output_text}", extra={"operation_id": operation_id})
-        
-        return {
-            'success': success,
-            'returncode': process.returncode,
-            'output': output_text
-        }
-    
-    except subprocess.TimeoutExpired:
-        logger.error(f"Terraform apply timed out after {timeout} seconds", extra={"operation_id": operation_id})
-        if process:
-            process.kill()
-        return {
-            'success': False,
-            'returncode': -1,
-            'output': f"Terraform apply timed out after {timeout} seconds"
-        }
-    
-    except Exception as e:
-        logger.error(f"Unexpected error during terraform apply: {str(e)}", extra={"operation_id": operation_id}, exc_info=True)
-        return {
-            'success': False,
-            'returncode': -1,
-            'output': f"Unexpected error: {str(e)}"
-        }
+    return _execute_terraform_command(
+        command,
+        working_dir=working_dir,
+        env=env,
+        operation_id=operation_id,
+        timeout=timeout,
+        source="apply",
+        log_label="terraform apply",
+    )
 
 
 def execute_terraform_destroy(
@@ -316,60 +245,15 @@ def execute_terraform_destroy(
     """
     command = ["terraform", "destroy", "-auto-approve", "-no-color", "-input=false"]
     
-    logger.info(f"Running terraform destroy in {working_dir}", extra={"operation_id": operation_id})
-    
-    output_queue = get_output_queue(operation_id)
-    full_output = []
-    
-    try:
-        process = subprocess.Popen(
-            command,
-            cwd=working_dir,
-            env=env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            bufsize=1,
-        )
-        
-        # Stream output line-by-line
-        if process.stdout:
-            for line in process.stdout:
-                clean_line = strip_ansi_codes(line.rstrip())
-                full_output.append(clean_line)
-                output_queue.put({'type': 'output', 'line': clean_line, 'source': 'destroy'})
-        
-        process.wait(timeout=timeout)
-        
-        success = process.returncode == 0
-        output_text = '\n'.join(full_output)
-        
-        if not success:
-            logger.error(f"Terraform destroy failed: {output_text}", extra={"operation_id": operation_id})
-        
-        return {
-            'success': success,
-            'returncode': process.returncode,
-            'output': output_text
-        }
-    
-    except subprocess.TimeoutExpired:
-        logger.error(f"Terraform destroy timed out after {timeout} seconds", extra={"operation_id": operation_id})
-        if process:
-            process.kill()
-        return {
-            'success': False,
-            'returncode': -1,
-            'output': f"Terraform destroy timed out after {timeout} seconds"
-        }
-    
-    except Exception as e:
-        logger.error(f"Unexpected error during terraform destroy: {str(e)}", extra={"operation_id": operation_id}, exc_info=True)
-        return {
-            'success': False,
-            'returncode': -1,
-            'output': f"Unexpected error: {str(e)}"
-        }
+    return _execute_terraform_command(
+        command,
+        working_dir=working_dir,
+        env=env,
+        operation_id=operation_id,
+        timeout=timeout,
+        source="destroy",
+        log_label="terraform destroy",
+    )
 
 
 def get_global_executor() -> ThreadPoolExecutor:

@@ -25,7 +25,7 @@ describe('ErrorMessage', () => {
         it('should render error badge', () => {
             render(<ErrorMessage error={defaultError} />);
 
-            const badge = screen.getByText(/Error/i);
+            const badge = screen.getByText('Unknown Error');
             expect(badge).toBeInTheDocument();
         });
 
@@ -78,7 +78,7 @@ describe('ErrorMessage', () => {
         });
 
         it('should detect connection errors', () => {
-            const error = 'Connection timeout: Could not connect to AWS';
+            const error = 'Error: Connection to AWS failed.';
             render(<ErrorMessage error={error} />);
 
             expect(screen.getByText('Connection Error')).toBeInTheDocument();
@@ -95,7 +95,7 @@ describe('ErrorMessage', () => {
             const error = 'Something went wrong';
             render(<ErrorMessage error={error} />);
 
-            expect(screen.getByText('Error')).toBeInTheDocument();
+            expect(screen.getByText('Unknown Error')).toBeInTheDocument();
         });
     });
 
@@ -125,7 +125,7 @@ describe('ErrorMessage', () => {
         });
 
         it('should have amber badge for connection errors', () => {
-            const error = 'Connection timeout';
+            const error = 'Connection to AWS failed';
             render(<ErrorMessage error={error} />);
 
             const badge = screen.getByText('Connection Error').closest('div');
@@ -136,7 +136,7 @@ describe('ErrorMessage', () => {
             const error = 'Unknown issue';
             render(<ErrorMessage error={error} />);
 
-            const badge = screen.getByText('Error').closest('div');
+            const badge = screen.getByText('Unknown Error').closest('div');
             expect(badge).toHaveClass('border-slate-500/70');
         });
     });
@@ -146,28 +146,28 @@ describe('ErrorMessage', () => {
             const error = 'Error: Failed to initialize';
             render(<ErrorMessage error={error} operation="init" />);
 
-            expect(screen.getByText(/Terraform initialization failed/i)).toBeInTheDocument();
+            expect(screen.getByText(/Terraform init command failed/i)).toBeInTheDocument();
         });
 
         it('should show context for Plan Errors', () => {
             const error = 'Error: Invalid configuration';
             render(<ErrorMessage error={error} operation="plan" />);
 
-            expect(screen.getByText(/Terraform plan generation failed/i)).toBeInTheDocument();
+            expect(screen.getByText(/terraform code contains syntax or configuration errors/i)).toBeInTheDocument();
         });
 
         it('should show context for Apply Errors', () => {
-            const error = 'Error: Failed to create resource';
+            const error = 'Error creating EC2 instance: InvalidParameterValue.';
             render(<ErrorMessage error={error} operation="apply" />);
 
-            expect(screen.getByText(/Terraform Apply Error/i)).toBeInTheDocument();
+            expect(screen.getByText(/AWS could not create or update the requested resource/i)).toBeInTheDocument();
         });
 
         it('should show context for connection errors', () => {
-            const error = 'Connection timeout';
+            const error = 'Connection to AWS failed';
             render(<ErrorMessage error={error} />);
 
-            expect(screen.getByText(/Could not establish connection/i)).toBeInTheDocument();
+            expect(screen.getByText(/Could not connect to AWS or required services/i)).toBeInTheDocument();
         });
     });
 
@@ -183,18 +183,18 @@ describe('ErrorMessage', () => {
             const error = 'Error: Invalid configuration';
             render(<ErrorMessage error={error} operation="plan" />);
 
-            expect(screen.getByText(/Review your terraform configuration/i)).toBeInTheDocument();
+            expect(screen.getByText(/syntax errors/i)).toBeInTheDocument();
         });
 
         it('should show tip for Apply Errors', () => {
-            const error = 'Error: Failed to create resource';
+            const error = 'Error creating EC2 instance: InvalidParameterValue.';
             render(<ErrorMessage error={error} operation="apply" />);
 
-            expect(screen.getByText(/Check AWS permissions/i)).toBeInTheDocument();
+            expect(screen.getByText(/resource limits/i)).toBeInTheDocument();
         });
 
         it('should show tip for connection errors', () => {
-            const error = 'Connection timeout';
+            const error = 'Connection to AWS failed';
             render(<ErrorMessage error={error} />);
 
             expect(screen.getByText(/Check your network connection/i)).toBeInTheDocument();
@@ -207,11 +207,11 @@ describe('ErrorMessage', () => {
             expect(screen.getByText(/Try again or increase timeout/i)).toBeInTheDocument();
         });
 
-        it('should not show tip for Errors', () => {
+        it('should show generic tip for unknown errors', () => {
             const error = 'Unknown issue';
             render(<ErrorMessage error={error} />);
 
-            expect(screen.queryByText('Tip')).not.toBeInTheDocument();
+            expect(screen.getByText('Tip')).toBeInTheDocument();
         });
     });
 
@@ -220,7 +220,7 @@ describe('ErrorMessage', () => {
             const error = 'Error: Failed to initialize';
             render(<ErrorMessage error={error} operation="init" />);
 
-            const tipSection = screen.getByText('Tip').closest('div');
+            const tipSection = screen.getByText('Tip').closest('.rounded-xl');
             expect(tipSection).toBeInTheDocument();
 
             const icon = tipSection?.querySelector('svg');
@@ -231,7 +231,7 @@ describe('ErrorMessage', () => {
             const error = 'Error: Failed to initialize';
             render(<ErrorMessage error={error} operation="init" />);
 
-            const tipSection = screen.getByText('Tip').closest('div')?.parentElement;
+            const tipSection = screen.getByText('Tip').closest('.rounded-xl');
             expect(tipSection).toHaveClass('rounded-xl');
             expect(tipSection).toHaveClass('border-amber-500/30');
             expect(tipSection).toHaveClass('bg-amber-500/10');
@@ -302,7 +302,7 @@ describe('ErrorMessage', () => {
             const error = 'Error: Failed to initialize';
             render(<ErrorMessage error={error} operation="init" />);
 
-            const tipSection = screen.getByText('Tip').closest('div');
+            const tipSection = screen.getByText('Tip').closest('.rounded-xl');
             const icon = tipSection?.querySelector('svg');
 
             expect(icon).toBeInTheDocument();
@@ -322,7 +322,7 @@ describe('ErrorMessage', () => {
         it('should handle empty error string', () => {
             render(<ErrorMessage error="" />);
 
-            expect(screen.getByText('Error')).toBeInTheDocument();
+            expect(screen.getByText('Unknown Error')).toBeInTheDocument();
         });
 
         it('should handle very long error messages', () => {
@@ -348,7 +348,8 @@ describe('ErrorMessage', () => {
             const summary = screen.getByText('View full error output');
             fireEvent.click(summary);
 
-            expect(screen.getByText(multilineError)).toBeInTheDocument();
+            const rawError = screen.getByText((_, element) => element?.tagName === 'PRE' && element.textContent === multilineError);
+            expect(rawError).toBeInTheDocument();
         });
 
         it('should handle errors with special characters', () => {
@@ -376,7 +377,7 @@ describe('ErrorMessage', () => {
         it('should work without operation prop', () => {
             render(<ErrorMessage error="Generic error" />);
 
-            expect(screen.getByText('Error')).toBeInTheDocument();
+            expect(screen.getByText('Unknown Error')).toBeInTheDocument();
         });
 
         it('should use operation prop to determine error type', () => {
@@ -389,8 +390,8 @@ describe('ErrorMessage', () => {
             // Error content says "plan" but operation says "init"
             render(<ErrorMessage error="Error: Plan Error" operation="init" />);
 
-            // Should detect "plan" from error content
-            expect(screen.getByText('Plan Error')).toBeInTheDocument();
+            // Current parser prioritizes the explicit operation hint.
+            expect(screen.getByText('Initialization Error')).toBeInTheDocument();
         });
     });
 

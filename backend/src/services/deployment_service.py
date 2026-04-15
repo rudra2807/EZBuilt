@@ -10,17 +10,14 @@ import os
 import logging
 import uuid
 import shutil
-import subprocess
 from sqlalchemy.ext.asyncio import AsyncSession
 from src.database.models import DeploymentStatus
 from src.database.repositories import DeploymentRepository
 from src.services.s3_service import download_prefix_to_tmp, S3ServiceError
 from src.services.aws_conn import assume_role
 from src.services.deployment_lock import DeploymentLockManager
-from src.services.terraform_exec import validate_terraform_from_s3
 from src.services import terraform_executor
 from src.services.terraform_utils import get_terraform_temp_dir
-from src.utilities.schemas import ValidationResult
 from src.utilities.text_utils import strip_ansi_codes
 
 # Configure logging
@@ -159,7 +156,7 @@ async def execute_terraform_apply(
         )
 
         if not init_result['success']:
-            error = init_result['output']
+            error = strip_ansi_codes(init_result['output'])
             logger.error(
                 f"Terraform init failed: {error}",
                 extra={"deployment_id": str(deployment_id), "error": error}
@@ -181,7 +178,7 @@ async def execute_terraform_apply(
         )
 
         if not plan_result['success']:
-            error = plan_result['output']
+            error = strip_ansi_codes(plan_result['output'])
             logger.error(
                 f"Terraform plan failed: {error}",
                 extra={"deployment_id": str(deployment_id), "error": error}
@@ -254,7 +251,7 @@ async def execute_terraform_apply(
             )
         else:
             # Apply failed - perform automatic rollback
-            error = apply_result['output']
+            error = strip_ansi_codes(apply_result['output'])
             logger.error(
                 f"Terraform apply failed: {error}",
                 extra={"deployment_id": str(deployment_id), "error": error}
@@ -355,7 +352,7 @@ async def execute_terraform_apply(
                         error_message=f"Apply failed and resources were rolled back: {error}"
                     )
                 else:
-                    rollback_error = destroy_result_dict['output']
+                    rollback_error = strip_ansi_codes(destroy_result_dict['output'])
                     logger.error(
                         f"Rollback failed for deployment {deployment_id}: {rollback_error}",
                         extra={
@@ -563,7 +560,7 @@ async def execute_terraform_destroy(
         )
 
         if not init_result['success']:
-            error = init_result['output']
+            error = strip_ansi_codes(init_result['output'])
             logger.error(
                 f"Terraform init failed: {error}",
                 extra={"deployment_id": str(deployment_id), "error": error}
@@ -598,7 +595,7 @@ async def execute_terraform_destroy(
                 output=output
             )
         else:
-            error = destroy_result['output']
+            error = strip_ansi_codes(destroy_result['output'])
             logger.error(
                 f"Terraform destroy failed: {error}",
                 extra={"deployment_id": str(deployment_id), "error": error}

@@ -1,28 +1,17 @@
 """
 Streaming Deployment Service
 
-Monitors terraform apply/destroy execution from background tasks and yields output line-by-line 
-for real-time display. Uses Server-Sent Events (SSE) to stream to frontend.
-Runs in thread pool to avoid blocking the event loop.
+Monitors terraform apply/destroy execution from background tasks and yields output
+line-by-line for real-time display. Uses Server-Sent Events (SSE) to stream to
+frontend.
 """
 
-import os
 import logging
-import shutil
-import subprocess
 import time
-import uuid
-import re
-import asyncio
 from typing import Generator, AsyncGenerator, Dict, Any, Literal
-from concurrent.futures import ThreadPoolExecutor
 
-from src.services.aws_conn import assume_role
-from src.services.s3_service import download_prefix_to_tmp
-from src.services.deployment_lock import DeploymentLockManager
 from src.services import terraform_executor
-from src.services.terraform_utils import get_terraform_temp_dir
-from src.utilities.text_utils import strip_ansi_codes
+from src.services.streaming_utils import stream_sync_generator_async
 
 logger = logging.getLogger(__name__)
 
@@ -61,10 +50,6 @@ def get_line_type(line: str) -> str:
 
 def stream_terraform_deployment(
     deployment_id: str,
-    s3_prefix: str,
-    role_arn: str,
-    external_id: str,
-    bucket: str,
     operation: Literal['apply', 'destroy'] = 'apply',
 ) -> Generator[Dict[str, Any], None, None]:
     """
@@ -72,8 +57,7 @@ def stream_terraform_deployment(
     
     This function monitors the output from the background task execution
     (execute_terraform_apply or execute_terraform_destroy) and streams it
-    to the client via SSE events. The background tasks use standardized
-    temp directory naming via get_terraform_temp_dir().
+    to the client via SSE events.
     
     Yields SSE events:
         - {'type': 'status', 'message': '...'}
@@ -85,10 +69,6 @@ def stream_terraform_deployment(
     
     Args:
         deployment_id: UUID of the deployment
-        s3_prefix: S3 prefix containing Terraform files (unused, kept for compatibility)
-        role_arn: IAM role ARN to assume (unused, kept for compatibility)
-        external_id: External ID for role assumption (unused, kept for compatibility)
-        bucket: S3 bucket name (unused, kept for compatibility)
         operation: 'apply' or 'destroy'
     
     Yields:
@@ -148,10 +128,6 @@ def stream_terraform_deployment(
 
 async def stream_terraform_deployment_async(
     deployment_id: str,
-    s3_prefix: str,
-    role_arn: str,
-    external_id: str,
-    bucket: str,
     operation: Literal['apply', 'destroy'] = 'apply',
 ) -> AsyncGenerator[Dict[str, Any], None]:
     """
@@ -162,65 +138,22 @@ async def stream_terraform_deployment_async(
     
     Args:
         deployment_id: UUID of the deployment
-        s3_prefix: S3 prefix containing Terraform files
-        role_arn: IAM role ARN to assume
-        external_id: External ID for role assumption
-        bucket: S3 bucket name
         operation: 'apply' or 'destroy'
     
     Yields:
         Dict events for SSE streaming
     """
-    import queue
-    import threading
-    from uuid import UUID
-    
     # Note: We don't acquire the deployment lock here because the background task
     # (execute_terraform_apply/destroy) already holds it. We're just monitoring.
     
     try:
-        # Queue to pass events from thread to async generator
-        event_queue = queue.Queue()
-        exception_holder = []
-        
-        def run_in_thread():
-            """Run the synchronous generator in a background thread"""
-            try:
-                for event in stream_terraform_deployment(
-                    deployment_id=deployment_id,
-                    s3_prefix=s3_prefix,
-                    role_arn=role_arn,
-                    external_id=external_id,
-                    bucket=bucket,
-                    operation=operation,
-                ):
-                    event_queue.put(event)
-            except Exception as e:
-                exception_holder.append(e)
-                event_queue.put({'type': 'error', 'message': str(e)})
-            finally:
-                event_queue.put(None)  # Signal completion
-        
-        # Start the thread using the global executor
-        executor = terraform_executor.get_global_executor()
-        future = executor.submit(run_in_thread)
-        
-        # Yield events from the queue
-        while True:
-            # Use run_in_executor to avoid blocking on queue.get()
-            loop = asyncio.get_event_loop()
-            event = await loop.run_in_executor(executor, event_queue.get)
-            
-            if event is None:
-                # Generator finished
-                break
-            
+        async for event in stream_sync_generator_async(
+            lambda: stream_terraform_deployment(
+                deployment_id=deployment_id,
+                operation=operation,
+            )
+        ):
             yield event
-            
-            # Check for exceptions
-            if exception_holder:
-                logger.error(f"Error in streaming thread: {exception_holder[0]}")
-                break
     
     finally:
         logger.info(f"Finished streaming for deployment {deployment_id}")

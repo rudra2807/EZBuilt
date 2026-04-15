@@ -7,6 +7,12 @@ import { render } from "@testing-library/react";
 import { DeploymentList } from "./DeploymentList";
 import { Deployment } from "@/types/deployment";
 
+jest.mock("next/navigation", () => ({
+    useRouter: () => ({
+        push: jest.fn(),
+    }),
+}));
+
 // Mock time utilities
 jest.mock("@/lib/timeUtils", () => ({
     formatRelativeTime: jest.fn((timestamp: string) => "2 hours ago"),
@@ -14,28 +20,31 @@ jest.mock("@/lib/timeUtils", () => ({
     calculateElapsedTime: jest.fn((created: string) => "Running for 2m 15s"),
 }));
 
+const renderDeploymentList = (deployments: Deployment[]) =>
+    render(<DeploymentList deployments={deployments} planId="test-plan-id" />);
+
 describe("DeploymentList unit tests", () => {
     describe("Empty state handling", () => {
         /**
          * Tests empty deployment list message display
          */
         it("should display empty message when deployments array is empty", () => {
-            const { container } = render(<DeploymentList deployments={[]} />);
+            const { container } = renderDeploymentList([]);
 
             // Verify empty state message is displayed (Requirement 8.2)
             expect(container.textContent).toContain("No deployments yet for this plan");
         });
 
         it("should apply correct styling to empty state message", () => {
-            const { container } = render(<DeploymentList deployments={[]} />);
+            const { container } = renderDeploymentList([]);
 
             // Verify text-slate-400 color class
             const emptyMessage = container.querySelector(".text-slate-400");
             expect(emptyMessage).toBeInTheDocument();
 
-            // Verify text is centered
-            const centeredText = container.querySelector(".text-center");
-            expect(centeredText).toBeInTheDocument();
+            // Verify empty state uses the current split layout
+            const emptyStateRow = container.querySelector(".justify-between");
+            expect(emptyStateRow).toBeInTheDocument();
         });
     });
 
@@ -63,7 +72,7 @@ describe("DeploymentList unit tests", () => {
                 },
             ];
 
-            const { container } = render(<DeploymentList deployments={mockDeployments} />);
+            const { container } = renderDeploymentList(mockDeployments);
 
             // Verify both deployments are rendered
             const deploymentCards = container.querySelectorAll(".bg-slate-900\\/50");
@@ -82,7 +91,7 @@ describe("DeploymentList unit tests", () => {
                 },
             ];
 
-            const { container } = render(<DeploymentList deployments={mockDeployments} />);
+            const { container } = renderDeploymentList(mockDeployments);
 
             // Verify StatusBadge is displayed
             expect(container.textContent).toContain("Success");
@@ -100,7 +109,7 @@ describe("DeploymentList unit tests", () => {
                 },
             ];
 
-            const { container } = render(<DeploymentList deployments={mockDeployments} />);
+            const { container } = renderDeploymentList(mockDeployments);
 
             // Verify relative time is displayed (mocked to "2 hours ago")
             expect(container.textContent).toContain("2 hours ago");
@@ -118,7 +127,7 @@ describe("DeploymentList unit tests", () => {
                 },
             ];
 
-            const { container } = render(<DeploymentList deployments={mockDeployments} />);
+            const { container } = renderDeploymentList(mockDeployments);
 
             // Verify duration is displayed (mocked to "5m 23s")
             expect(container.textContent).toContain("5m 23s");
@@ -136,7 +145,7 @@ describe("DeploymentList unit tests", () => {
                 },
             ];
 
-            const { container } = render(<DeploymentList deployments={mockDeployments} />);
+            const { container } = renderDeploymentList(mockDeployments);
 
             // Verify elapsed time is displayed (mocked to "Running for 2m 15s")
             expect(container.textContent).toContain("Running for 2m 15s");
@@ -154,7 +163,7 @@ describe("DeploymentList unit tests", () => {
                 },
             ];
 
-            const { container } = render(<DeploymentList deployments={mockDeployments} />);
+            const { container } = renderDeploymentList(mockDeployments);
 
             // Verify error message is displayed
             expect(container.textContent).toContain("Error:");
@@ -173,7 +182,7 @@ describe("DeploymentList unit tests", () => {
                 },
             ];
 
-            const { container } = render(<DeploymentList deployments={mockDeployments} />);
+            const { container } = renderDeploymentList(mockDeployments);
 
             // Verify error message is displayed
             expect(container.textContent).toContain("Error:");
@@ -192,7 +201,7 @@ describe("DeploymentList unit tests", () => {
                 },
             ];
 
-            const { container } = render(<DeploymentList deployments={mockDeployments} />);
+            const { container } = renderDeploymentList(mockDeployments);
 
             // Verify error message is not displayed
             expect(container.textContent).not.toContain("Error:");
@@ -210,7 +219,7 @@ describe("DeploymentList unit tests", () => {
                 },
             ];
 
-            const { container } = render(<DeploymentList deployments={mockDeployments} />);
+            const { container } = renderDeploymentList(mockDeployments);
 
             // Verify bg-slate-900/50 background (Requirement 7.6)
             const deploymentCard = container.querySelector(".bg-slate-900\\/50");
@@ -237,7 +246,7 @@ describe("DeploymentList unit tests", () => {
                 },
             ];
 
-            const { container } = render(<DeploymentList deployments={mockDeployments} />);
+            const { container } = renderDeploymentList(mockDeployments);
 
             // Verify red text color
             const errorText = container.querySelector(".text-red-300");
@@ -269,7 +278,7 @@ describe("DeploymentList unit tests", () => {
                 },
             ];
 
-            const { container } = render(<DeploymentList deployments={mockDeployments} />);
+            const { container } = renderDeploymentList(mockDeployments);
 
             // Verify duration is displayed (mocked)
             expect(container.textContent).toContain("5m 23s");
@@ -287,7 +296,7 @@ describe("DeploymentList unit tests", () => {
                 },
             ];
 
-            const { container } = render(<DeploymentList deployments={mockDeployments} />);
+            const { container } = renderDeploymentList(mockDeployments);
 
             // Verify duration is displayed (mocked)
             expect(container.textContent).toContain("5m 23s");
@@ -305,7 +314,7 @@ describe("DeploymentList unit tests", () => {
                 },
             ];
 
-            const { container } = render(<DeploymentList deployments={mockDeployments} />);
+            const { container } = renderDeploymentList(mockDeployments);
 
             // Verify duration is displayed (mocked)
             expect(container.textContent).toContain("5m 23s");
@@ -323,7 +332,7 @@ describe("DeploymentList unit tests", () => {
                 },
             ];
 
-            const { container } = render(<DeploymentList deployments={mockDeployments} />);
+            const { container } = renderDeploymentList(mockDeployments);
 
             // Verify elapsed time is displayed (mocked)
             expect(container.textContent).toContain("Running for 2m 15s");
@@ -341,7 +350,7 @@ describe("DeploymentList unit tests", () => {
                 },
             ];
 
-            const { container } = render(<DeploymentList deployments={mockDeployments} />);
+            const { container } = renderDeploymentList(mockDeployments);
 
             // Verify elapsed time is displayed (mocked)
             expect(container.textContent).toContain("Running for 2m 15s");
@@ -359,7 +368,7 @@ describe("DeploymentList unit tests", () => {
                 },
             ];
 
-            const { container } = render(<DeploymentList deployments={mockDeployments} />);
+            const { container } = renderDeploymentList(mockDeployments);
 
             // Verify duration is still displayed (using updated_at)
             expect(container.textContent).toContain("5m 23s");
@@ -395,7 +404,7 @@ describe("DeploymentList unit tests", () => {
                 },
             ];
 
-            const { container } = render(<DeploymentList deployments={mockDeployments} />);
+            const { container } = renderDeploymentList(mockDeployments);
 
             // Verify all three deployments are rendered
             const deploymentCards = container.querySelectorAll(".bg-slate-900\\/50");

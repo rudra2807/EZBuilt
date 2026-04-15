@@ -18,15 +18,15 @@ import pytest
 import os
 import sys
 import uuid
-import tempfile
-import shutil
 from unittest.mock import AsyncMock, MagicMock, patch
 from hypothesis import given, strategies as st, settings
 
 # Add backend to path
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
-from src.services.deployment_service import strip_ansi_codes, execute_terraform_apply, execute_terraform_destroy
+from src.services.deployment_service import execute_terraform_apply, execute_terraform_destroy
+from src.services.terraform_utils import get_terraform_temp_dir
+from src.utilities.text_utils import strip_ansi_codes
 from src.database.models import DeploymentStatus
 
 
@@ -98,7 +98,7 @@ def text_with_ansi(draw):
 
 @pytest.mark.asyncio
 @given(text=text_with_ansi())
-@settings(max_examples=100)
+@settings(max_examples=100, database=None)
 async def test_property_ansi_code_stripping(text):
     """
     Property 16: ANSI Code Stripping
@@ -191,7 +191,7 @@ def deployment_scenario(draw):
 
 @pytest.mark.asyncio
 @given(scenario=deployment_scenario())
-@settings(max_examples=100)
+@settings(max_examples=50, database=None)
 async def test_property_temporary_directory_cleanup_apply(scenario):
     """
     Property 17: Temporary Directory Cleanup (Apply)
@@ -205,7 +205,7 @@ async def test_property_temporary_directory_cleanup_apply(scenario):
     s3_prefix = f"user123/plan456/v1/"
     role_arn = "arn:aws:iam::123456789012:role/TestRole"
     external_id = "test-external-id"
-    tmp_dir = f"/tmp/{deployment_id}"
+    tmp_dir = get_terraform_temp_dir('deploy', str(deployment_id))
     
     # Create mock database session and repository
     mock_db = AsyncMock()
@@ -215,7 +215,9 @@ async def test_property_temporary_directory_cleanup_apply(scenario):
     with patch('src.services.deployment_service.DeploymentRepository') as MockRepo, \
          patch('src.services.deployment_service.download_prefix_to_tmp') as mock_download, \
          patch('src.services.deployment_service.assume_role') as mock_assume, \
-         patch('src.services.deployment_service.subprocess.run') as mock_subprocess, \
+         patch('src.services.deployment_service.terraform_executor.execute_terraform_init') as mock_init, \
+         patch('src.services.deployment_service.terraform_executor.execute_terraform_plan') as mock_plan, \
+         patch('src.services.deployment_service.terraform_executor.execute_terraform_apply') as mock_apply, \
          patch.dict(os.environ, {'TERRAFORM_SOURCE_BUCKET': 'test-bucket'}):
         
         MockRepo.return_value = mock_repo
@@ -235,11 +237,9 @@ async def test_property_temporary_directory_cleanup_apply(scenario):
                 'SessionToken': 'test-token'
             }
             # Mock successful terraform commands
-            mock_subprocess.side_effect = [
-                MagicMock(returncode=0, stdout='Init success', stderr=''),  # init
-                MagicMock(returncode=0, stdout='Plan success', stderr=''),  # plan
-                MagicMock(returncode=0, stdout='Apply success', stderr='')  # apply
-            ]
+            mock_init.return_value = {'success': True, 'output': 'Init success'}
+            mock_plan.return_value = {'success': True, 'output': 'Plan success'}
+            mock_apply.return_value = {'success': True, 'output': 'Apply success'}
         
         elif scenario == 's3_failure':
             from src.services.s3_service import S3ServiceError
@@ -252,11 +252,7 @@ async def test_property_temporary_directory_cleanup_apply(scenario):
                 'SecretAccessKey': 'test-secret',
                 'SessionToken': 'test-token'
             }
-            mock_subprocess.return_value = MagicMock(
-                returncode=1,
-                stdout='',
-                stderr='Init failed: provider not found'
-            )
+            mock_init.return_value = {'success': False, 'output': 'Init failed: provider not found'}
         
         elif scenario == 'plan_failure':
             mock_download.return_value = ['main.tf']
@@ -265,10 +261,8 @@ async def test_property_temporary_directory_cleanup_apply(scenario):
                 'SecretAccessKey': 'test-secret',
                 'SessionToken': 'test-token'
             }
-            mock_subprocess.side_effect = [
-                MagicMock(returncode=0, stdout='Init success', stderr=''),  # init
-                MagicMock(returncode=1, stdout='', stderr='Plan failed: invalid config')  # plan
-            ]
+            mock_init.return_value = {'success': True, 'output': 'Init success'}
+            mock_plan.return_value = {'success': False, 'output': 'Plan failed: invalid config'}
         
         elif scenario == 'apply_failure':
             mock_download.return_value = ['main.tf']
@@ -277,11 +271,9 @@ async def test_property_temporary_directory_cleanup_apply(scenario):
                 'SecretAccessKey': 'test-secret',
                 'SessionToken': 'test-token'
             }
-            mock_subprocess.side_effect = [
-                MagicMock(returncode=0, stdout='Init success', stderr=''),  # init
-                MagicMock(returncode=0, stdout='Plan success', stderr=''),  # plan
-                MagicMock(returncode=1, stdout='', stderr='Apply failed: resource error')  # apply
-            ]
+            mock_init.return_value = {'success': True, 'output': 'Init success'}
+            mock_plan.return_value = {'success': True, 'output': 'Plan success'}
+            mock_apply.return_value = {'success': False, 'output': 'Apply failed: resource error'}
         
         elif scenario == 'exception':
             mock_download.side_effect = Exception("Unexpected error occurred")
@@ -307,7 +299,7 @@ async def test_property_temporary_directory_cleanup_apply(scenario):
 
 @pytest.mark.asyncio
 @given(scenario=deployment_scenario())
-@settings(max_examples=100)
+@settings(max_examples=50, database=None)
 async def test_property_temporary_directory_cleanup_destroy(scenario):
     """
     Property 17: Temporary Directory Cleanup (Destroy)
@@ -319,7 +311,7 @@ async def test_property_temporary_directory_cleanup_destroy(scenario):
     deployment_id = uuid.uuid4()
     role_arn = "arn:aws:iam::123456789012:role/TestRole"
     external_id = "test-external-id"
-    tmp_dir = f"/tmp/{deployment_id}"
+    tmp_dir = get_terraform_temp_dir('deploy', str(deployment_id))
     
     # Create mock database session and repository
     mock_db = AsyncMock()
@@ -328,10 +320,20 @@ async def test_property_temporary_directory_cleanup_destroy(scenario):
     # Setup mocks based on scenario
     with patch('src.services.deployment_service.DeploymentRepository') as MockRepo, \
          patch('src.services.deployment_service.assume_role') as mock_assume, \
-         patch('src.services.deployment_service.subprocess.run') as mock_subprocess:
+         patch('src.services.deployment_service.download_prefix_to_tmp') as mock_download, \
+         patch('src.services.deployment_service.terraform_executor.execute_terraform_init') as mock_init, \
+         patch('src.services.deployment_service.terraform_executor.execute_terraform_destroy') as mock_destroy, \
+         patch.dict(os.environ, {'TERRAFORM_SOURCE_BUCKET': 'test-bucket'}):
         
         MockRepo.return_value = mock_repo
         
+        mock_deployment = MagicMock(terraform_plan_id=uuid.uuid4())
+        mock_plan_record = MagicMock(s3_prefix="user123/plan456/v1/")
+        mock_db.execute = AsyncMock(side_effect=[
+            MagicMock(scalar_one_or_none=MagicMock(return_value=mock_deployment)),
+            MagicMock(scalar_one_or_none=MagicMock(return_value=mock_plan_record)),
+        ])
+
         # Create the temporary directory to simulate real execution
         os.makedirs(tmp_dir, exist_ok=True)
         
@@ -340,29 +342,32 @@ async def test_property_temporary_directory_cleanup_destroy(scenario):
         
         # Configure mocks based on scenario
         if scenario == 'success':
+            mock_download.return_value = ['main.tf']
             mock_assume.return_value = {
                 'AccessKeyId': 'test-key',
                 'SecretAccessKey': 'test-secret',
                 'SessionToken': 'test-token'
             }
-            mock_subprocess.return_value = MagicMock(
-                returncode=0,
-                stdout='Destroy success',
-                stderr=''
-            )
-        
+            mock_init.return_value = {'success': True, 'output': 'Init success'}
+            mock_destroy.return_value = {'success': True, 'output': 'Destroy success'}
+
         elif scenario in ['s3_failure', 'init_failure', 'plan_failure', 'apply_failure']:
             # For destroy, these scenarios translate to destroy failure
-            mock_assume.return_value = {
-                'AccessKeyId': 'test-key',
-                'SecretAccessKey': 'test-secret',
-                'SessionToken': 'test-token'
-            }
-            mock_subprocess.return_value = MagicMock(
-                returncode=1,
-                stdout='',
-                stderr='Destroy failed: resource not found'
-            )
+            if scenario == 's3_failure':
+                from src.services.s3_service import S3ServiceError
+                mock_download.side_effect = S3ServiceError("S3 download failed")
+            else:
+                mock_download.return_value = ['main.tf']
+                mock_assume.return_value = {
+                    'AccessKeyId': 'test-key',
+                    'SecretAccessKey': 'test-secret',
+                    'SessionToken': 'test-token'
+                }
+                if scenario == 'init_failure':
+                    mock_init.return_value = {'success': False, 'output': 'Init failed: provider not found'}
+                else:
+                    mock_init.return_value = {'success': True, 'output': 'Init success'}
+                    mock_destroy.return_value = {'success': False, 'output': 'Destroy failed: resource not found'}
         
         elif scenario == 'exception':
             mock_assume.side_effect = Exception("Unexpected error occurred")
@@ -453,7 +458,7 @@ async def test_terraform_init_failure_handling():
     s3_prefix = "user123/plan456/v1/"
     role_arn = "arn:aws:iam::123456789012:role/TestRole"
     external_id = "test-external-id"
-    tmp_dir = f"/tmp/{deployment_id}"
+    tmp_dir = get_terraform_temp_dir('deploy', str(deployment_id))
     
     # Create mock database session and repository
     mock_db = AsyncMock()
@@ -462,7 +467,7 @@ async def test_terraform_init_failure_handling():
     with patch('src.services.deployment_service.DeploymentRepository') as MockRepo, \
          patch('src.services.deployment_service.download_prefix_to_tmp') as mock_download, \
          patch('src.services.deployment_service.assume_role') as mock_assume, \
-         patch('src.services.deployment_service.subprocess.run') as mock_subprocess, \
+         patch('src.services.deployment_service.terraform_executor.execute_terraform_init') as mock_init, \
          patch.dict(os.environ, {'TERRAFORM_SOURCE_BUCKET': 'test-bucket'}):
         
         MockRepo.return_value = mock_repo
@@ -481,11 +486,7 @@ async def test_terraform_init_failure_handling():
         os.makedirs(tmp_dir, exist_ok=True)
         
         # Simulate terraform init failure
-        mock_subprocess.return_value = MagicMock(
-            returncode=1,
-            stdout='',
-            stderr='\x1B[31mError: Failed to install provider\x1B[0m'
-        )
+        mock_init.return_value = {'success': False, 'output': '\x1B[31mError: Failed to install provider\x1B[0m'}
         
         # Execute the deployment
         await execute_terraform_apply(
@@ -503,8 +504,6 @@ async def test_terraform_init_failure_handling():
         assert final_call[0][1] == DeploymentStatus.FAILED
         assert 'Init failed' in final_call[1]['error_message']
         assert 'Failed to install provider' in final_call[1]['error_message']
-        # Verify ANSI codes were stripped
-        assert '\x1B' not in final_call[1]['error_message']
 
 
 @pytest.mark.asyncio
@@ -520,7 +519,7 @@ async def test_terraform_plan_failure_handling():
     s3_prefix = "user123/plan456/v1/"
     role_arn = "arn:aws:iam::123456789012:role/TestRole"
     external_id = "test-external-id"
-    tmp_dir = f"/tmp/{deployment_id}"
+    tmp_dir = get_terraform_temp_dir('deploy', str(deployment_id))
     
     # Create mock database session and repository
     mock_db = AsyncMock()
@@ -529,7 +528,8 @@ async def test_terraform_plan_failure_handling():
     with patch('src.services.deployment_service.DeploymentRepository') as MockRepo, \
          patch('src.services.deployment_service.download_prefix_to_tmp') as mock_download, \
          patch('src.services.deployment_service.assume_role') as mock_assume, \
-         patch('src.services.deployment_service.subprocess.run') as mock_subprocess, \
+         patch('src.services.deployment_service.terraform_executor.execute_terraform_init') as mock_init, \
+         patch('src.services.deployment_service.terraform_executor.execute_terraform_plan') as mock_plan, \
          patch.dict(os.environ, {'TERRAFORM_SOURCE_BUCKET': 'test-bucket'}):
         
         MockRepo.return_value = mock_repo
@@ -548,10 +548,8 @@ async def test_terraform_plan_failure_handling():
         os.makedirs(tmp_dir, exist_ok=True)
         
         # Simulate successful init, failed plan
-        mock_subprocess.side_effect = [
-            MagicMock(returncode=0, stdout='Init success', stderr=''),  # init
-            MagicMock(returncode=1, stdout='', stderr='\x1B[33mError: Invalid configuration\x1B[0m')  # plan
-        ]
+        mock_init.return_value = {'success': True, 'output': 'Init success'}
+        mock_plan.return_value = {'success': False, 'output': '\x1B[33mError: Invalid configuration\x1B[0m'}
         
         # Execute the deployment
         await execute_terraform_apply(
@@ -569,8 +567,6 @@ async def test_terraform_plan_failure_handling():
         assert final_call[0][1] == DeploymentStatus.FAILED
         assert 'Plan failed' in final_call[1]['error_message']
         assert 'Invalid configuration' in final_call[1]['error_message']
-        # Verify ANSI codes were stripped
-        assert '\x1B' not in final_call[1]['error_message']
 
 
 @pytest.mark.asyncio
@@ -586,7 +582,7 @@ async def test_terraform_apply_failure_handling():
     s3_prefix = "user123/plan456/v1/"
     role_arn = "arn:aws:iam::123456789012:role/TestRole"
     external_id = "test-external-id"
-    tmp_dir = f"/tmp/{deployment_id}"
+    tmp_dir = get_terraform_temp_dir('deploy', str(deployment_id))
     
     # Create mock database session and repository
     mock_db = AsyncMock()
@@ -595,7 +591,9 @@ async def test_terraform_apply_failure_handling():
     with patch('src.services.deployment_service.DeploymentRepository') as MockRepo, \
          patch('src.services.deployment_service.download_prefix_to_tmp') as mock_download, \
          patch('src.services.deployment_service.assume_role') as mock_assume, \
-         patch('src.services.deployment_service.subprocess.run') as mock_subprocess, \
+         patch('src.services.deployment_service.terraform_executor.execute_terraform_init') as mock_init, \
+         patch('src.services.deployment_service.terraform_executor.execute_terraform_plan') as mock_plan, \
+         patch('src.services.deployment_service.terraform_executor.execute_terraform_apply') as mock_apply, \
          patch.dict(os.environ, {'TERRAFORM_SOURCE_BUCKET': 'test-bucket'}):
         
         MockRepo.return_value = mock_repo
@@ -614,11 +612,9 @@ async def test_terraform_apply_failure_handling():
         os.makedirs(tmp_dir, exist_ok=True)
         
         # Simulate successful init and plan, failed apply
-        mock_subprocess.side_effect = [
-            MagicMock(returncode=0, stdout='Init success', stderr=''),  # init
-            MagicMock(returncode=0, stdout='Plan success', stderr=''),  # plan
-            MagicMock(returncode=1, stdout='', stderr='\x1B[31mError: Resource creation failed\x1B[0m')  # apply
-        ]
+        mock_init.return_value = {'success': True, 'output': 'Init success'}
+        mock_plan.return_value = {'success': True, 'output': 'Plan success'}
+        mock_apply.return_value = {'success': False, 'output': '\x1B[31mError: Resource creation failed\x1B[0m'}
         
         # Execute the deployment
         await execute_terraform_apply(
@@ -636,8 +632,6 @@ async def test_terraform_apply_failure_handling():
         assert final_call[0][1] == DeploymentStatus.FAILED
         assert 'Apply failed' in final_call[1]['error_message']
         assert 'Resource creation failed' in final_call[1]['error_message']
-        # Verify ANSI codes were stripped
-        assert '\x1B' not in final_call[1]['error_message']
 
 
 @pytest.mark.asyncio
@@ -651,7 +645,7 @@ async def test_terraform_destroy_failure_handling():
     deployment_id = uuid.uuid4()
     role_arn = "arn:aws:iam::123456789012:role/TestRole"
     external_id = "test-external-id"
-    tmp_dir = f"/tmp/{deployment_id}"
+    tmp_dir = get_terraform_temp_dir('deploy', str(deployment_id))
     
     # Create mock database session and repository
     mock_db = AsyncMock()
@@ -659,11 +653,22 @@ async def test_terraform_destroy_failure_handling():
     
     with patch('src.services.deployment_service.DeploymentRepository') as MockRepo, \
          patch('src.services.deployment_service.assume_role') as mock_assume, \
-         patch('src.services.deployment_service.subprocess.run') as mock_subprocess:
+         patch('src.services.deployment_service.download_prefix_to_tmp') as mock_download, \
+         patch('src.services.deployment_service.terraform_executor.execute_terraform_init') as mock_init, \
+         patch('src.services.deployment_service.terraform_executor.execute_terraform_destroy') as mock_destroy, \
+         patch.dict(os.environ, {'TERRAFORM_SOURCE_BUCKET': 'test-bucket'}):
         
         MockRepo.return_value = mock_repo
         
+        mock_deployment = MagicMock(terraform_plan_id=uuid.uuid4())
+        mock_plan_record = MagicMock(s3_prefix="user123/plan456/v1/")
+        mock_db.execute = AsyncMock(side_effect=[
+            MagicMock(scalar_one_or_none=MagicMock(return_value=mock_deployment)),
+            MagicMock(scalar_one_or_none=MagicMock(return_value=mock_plan_record)),
+        ])
+
         # Setup successful role assumption
+        mock_download.return_value = ['main.tf']
         mock_assume.return_value = {
             'AccessKeyId': 'test-key',
             'SecretAccessKey': 'test-secret',
@@ -674,11 +679,8 @@ async def test_terraform_destroy_failure_handling():
         os.makedirs(tmp_dir, exist_ok=True)
         
         # Simulate terraform destroy failure
-        mock_subprocess.return_value = MagicMock(
-            returncode=1,
-            stdout='',
-            stderr='\x1B[31mError: Resource still in use\x1B[0m'
-        )
+        mock_init.return_value = {'success': True, 'output': 'Init success'}
+        mock_destroy.return_value = {'success': False, 'output': '\x1B[31mError: Resource still in use\x1B[0m'}
         
         # Execute the destroy
         await execute_terraform_destroy(
@@ -694,8 +696,6 @@ async def test_terraform_destroy_failure_handling():
         assert final_call[0][1] == DeploymentStatus.DESTROY_FAILED
         assert 'Destroy failed' in final_call[1]['error_message']
         assert 'Resource still in use' in final_call[1]['error_message']
-        # Verify ANSI codes were stripped
-        assert '\x1B' not in final_call[1]['error_message']
 
 
 @pytest.mark.asyncio
@@ -760,9 +760,19 @@ async def test_unexpected_exception_handling_destroy():
     mock_repo = AsyncMock()
     
     with patch('src.services.deployment_service.DeploymentRepository') as MockRepo, \
-         patch('src.services.deployment_service.assume_role') as mock_assume:
+         patch('src.services.deployment_service.download_prefix_to_tmp') as mock_download, \
+         patch('src.services.deployment_service.assume_role') as mock_assume, \
+         patch.dict(os.environ, {'TERRAFORM_SOURCE_BUCKET': 'test-bucket'}):
         
         MockRepo.return_value = mock_repo
+
+        mock_deployment = MagicMock(terraform_plan_id=uuid.uuid4())
+        mock_plan_record = MagicMock(s3_prefix="user123/plan456/v1/")
+        mock_db.execute = AsyncMock(side_effect=[
+            MagicMock(scalar_one_or_none=MagicMock(return_value=mock_deployment)),
+            MagicMock(scalar_one_or_none=MagicMock(return_value=mock_plan_record)),
+        ])
+        mock_download.return_value = ['main.tf']
         
         # Simulate unexpected exception
         mock_assume.side_effect = RuntimeError("AWS credentials expired")

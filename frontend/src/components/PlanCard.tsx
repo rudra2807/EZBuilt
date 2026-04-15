@@ -4,7 +4,7 @@
  */
 
 import React from 'react';
-import { TerraformPlanWithDeployments } from '@/types/deployment';
+import { DeploymentStatus, TerraformPlanWithDeployments } from '@/types/deployment';
 import { StatusBadge } from './StatusBadge';
 import { normalizeTimestamp } from '@/lib/timeUtils';
 
@@ -60,7 +60,7 @@ export const PlanCard: React.FC<PlanCardProps> = ({ plan, isExpanded, onToggle }
                             <span>Not Deployed</span>
                         </span>
                     ) : (
-                        <StatusBadge status={displayStatus as any} size="sm" />
+                        <StatusBadge status={displayStatus as DeploymentStatus} size="sm" />
                     )}
 
                     {/* Expand/collapse indicator (Requirement 3.1, 3.3) */}

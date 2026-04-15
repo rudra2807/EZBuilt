@@ -11,7 +11,6 @@ import logging
 import shutil
 import subprocess
 import time
-import uuid
 
 from pydantic import BaseModel
 
@@ -28,6 +27,41 @@ PLAN_TIMEOUT_SECONDS = 120
 class PlanPreviewResult(BaseModel):
     success: bool
     plan_output: str
+
+
+def prepare_preview_workspace(
+    s3_prefix: str,
+    role_arn: str,
+    external_id: str,
+    bucket: str,
+    plan_id: str,
+) -> tuple[str, dict[str, str]]:
+    """Download preview files and assemble the AWS-backed terraform env."""
+    tmp_dir = get_terraform_temp_dir('preview', plan_id)
+
+    logger.info(f"Downloading files from s3://{bucket}/{s3_prefix} to {tmp_dir}")
+    download_prefix_to_tmp(bucket, s3_prefix, tmp_dir)
+
+    logger.info(f"Assuming role {role_arn}")
+    creds = assume_role(role_arn, external_id)
+
+    env = os.environ.copy()
+    env.update({
+        "AWS_ACCESS_KEY_ID": creds["AccessKeyId"],
+        "AWS_SECRET_ACCESS_KEY": creds["SecretAccessKey"],
+        "AWS_SESSION_TOKEN": creds["SessionToken"],
+    })
+    return tmp_dir, env
+
+
+def cleanup_preview_workspace(tmp_dir: str) -> None:
+    """Remove preview temp directory if it exists."""
+    try:
+        if os.path.exists(tmp_dir):
+            shutil.rmtree(tmp_dir)
+            logger.info(f"Cleaned up {tmp_dir}")
+    except Exception as cleanup_err:
+        logger.error(f"Failed to cleanup {tmp_dir}: {cleanup_err}")
 
 
 def preview_terraform_plan(
@@ -62,20 +96,13 @@ def preview_terraform_plan(
     tmp_dir = get_terraform_temp_dir('preview', plan_id)
 
     try:
-        # Download files from S3 (including terraform.tfstate if present)
-        logger.info(f"Downloading files from s3://{bucket}/{s3_prefix} to {tmp_dir}")
-        download_prefix_to_tmp(bucket, s3_prefix, tmp_dir)
-
-        # Assume IAM role
-        logger.info(f"Assuming role {role_arn}")
-        creds = assume_role(role_arn, external_id)
-
-        env = os.environ.copy()
-        env.update({
-            "AWS_ACCESS_KEY_ID": creds["AccessKeyId"],
-            "AWS_SECRET_ACCESS_KEY": creds["SecretAccessKey"],
-            "AWS_SESSION_TOKEN": creds["SessionToken"],
-        })
+        tmp_dir, env = prepare_preview_workspace(
+            s3_prefix=s3_prefix,
+            role_arn=role_arn,
+            external_id=external_id,
+            bucket=bucket,
+            plan_id=plan_id,
+        )
 
         # Shared 120-second wall-clock deadline
         deadline = time.monotonic() + PLAN_TIMEOUT_SECONDS
@@ -148,9 +175,4 @@ def preview_terraform_plan(
         return PlanPreviewResult(success=False, plan_output=str(e))
 
     finally:
-        try:
-            if os.path.exists(tmp_dir):
-                shutil.rmtree(tmp_dir)
-                logger.info(f"Cleaned up {tmp_dir}")
-        except Exception as cleanup_err:
-            logger.error(f"Failed to cleanup {tmp_dir}: {cleanup_err}")
+        cleanup_preview_workspace(tmp_dir)

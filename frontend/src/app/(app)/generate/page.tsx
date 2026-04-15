@@ -3,6 +3,7 @@
 import React, { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useAuth } from "../context/AuthContext";
+import { getErrorMessage } from "@/lib/errors";
 
 // Type definition for Terraform validation result (matches backend ValidationResult)
 interface TerraformValidation {
@@ -51,11 +52,6 @@ export default function GenerateTerraformPage() {
                 "Create a new VPC with private subnets and security groups for an AWS RDS Postgres instance. Use a db.t3.micro instance with 20 GB storage, automatic backups for 7 days, and disallow public access. Output the endpoint as a Terraform output.",
         },
     ];
-
-    useEffect(() => {
-        console.log("Auth loading:", authLoading, "User ID:", userId);
-        console.log(terraformId)
-    }, [authLoading, userId]);
 
     const handleUseExample = (text: string) => {
         setRequirements(text);
@@ -117,9 +113,9 @@ export default function GenerateTerraformPage() {
             setTerraformId(tfId || null);
             setGenerationState("generated");
 
-        } catch (err: any) {
+        } catch (error: unknown) {
             setGenerationState("error");
-            setErrorMsg(err.message || "Unexpected error while generating Terraform.");
+            setErrorMsg(getErrorMessage(error, "Unexpected error while generating Terraform."));
         }
     };
 
@@ -324,7 +320,7 @@ export default function GenerateTerraformPage() {
                                     <div className="rounded-2xl border border-slate-700 bg-slate-900/60 px-4 py-3 text-xs text-slate-300">
                                         <p>
                                             Terraform code has been generated and stored securely.
-                                            You'll be able to review and edit it on the deployment page.
+                                            You&apos;ll be able to review and edit it on the deployment page.
                                         </p>
                                     </div>
                                 )}

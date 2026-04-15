@@ -32,7 +32,7 @@ class MockEventSource {
   }
 
   // Test helpers
-  simulateMessage(data: any) {
+  simulateMessage(data: unknown) {
     const event = new MessageEvent("message", {
       data: JSON.stringify(data),
     });
@@ -44,18 +44,27 @@ class MockEventSource {
   }
 }
 
-global.EventSource = MockEventSource as any;
+global.EventSource = MockEventSource as unknown as typeof EventSource;
 
 describe("useEventSource", () => {
+  let consoleErrorSpy: jest.SpyInstance;
+  let consoleLogSpy: jest.SpyInstance;
+
   beforeEach(() => {
     jest.clearAllMocks();
     jest.useFakeTimers();
     MockEventSource.instances = [];
+    consoleErrorSpy = jest.spyOn(console, "error").mockImplementation(() => {});
+    consoleLogSpy = jest.spyOn(console, "log").mockImplementation(() => {});
   });
 
   afterEach(() => {
-    jest.runOnlyPendingTimers();
+    act(() => {
+      jest.runOnlyPendingTimers();
+    });
     jest.useRealTimers();
+    consoleErrorSpy.mockRestore();
+    consoleLogSpy.mockRestore();
   });
 
   describe("Connection", () => {
@@ -210,6 +219,10 @@ describe("useEventSource", () => {
         jest.advanceTimersByTime(2000);
       });
 
+      await waitFor(() => {
+        expect(MockEventSource.instances.length).toBeGreaterThanOrEqual(3);
+      });
+
       // Third error - retry in 4s
       const mockES3 = MockEventSource.instances[2];
       act(() => {
@@ -288,7 +301,7 @@ describe("useEventSource", () => {
       expect(result.current.retryCount).toBe(0);
     });
 
-    it("should reset retry count on successful connection", async () => {
+    it("should reset retry count when the stream successfully resumes", async () => {
       const { result } = renderHook(() =>
         useEventSource("http://test.com/stream", {}),
       );
@@ -315,9 +328,13 @@ describe("useEventSource", () => {
         jest.advanceTimersByTime(10); // Connection time
       });
 
-      // Should reset retry count on successful connection
+      const mockES2 = MockEventSource.instances[1];
+      act(() => {
+        mockES2.simulateMessage({ type: "test", data: "ok" });
+      });
+
+      // Should reset retry count once events are flowing again
       await waitFor(() => {
-        expect(result.current.isConnected).toBe(true);
         expect(result.current.retryCount).toBe(0);
       });
     });

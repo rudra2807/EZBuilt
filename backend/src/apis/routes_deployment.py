@@ -1,13 +1,4 @@
-"""
-Deployment API Endpoints
-
-This module provides REST API endpoints for managing Terraform deployments:
-- POST /api/deploy: Trigger Terraform apply operation
-- POST /api/destroy: Trigger Terraform destroy operation
-- GET /api/deployment/{id}/status: Get deployment status
-
-All endpoints enforce user isolation through JWT-based authentication.
-"""
+"""Deployment API endpoints."""
 
 import os
 import logging
@@ -18,7 +9,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from pydantic import BaseModel
 import uuid
 import json
-from datetime import datetime
 
 from src.database.connection import get_db
 from src.database.repositories import (
@@ -116,38 +106,6 @@ class PlanPreviewResponse(BaseModel):
     """Response model for plan preview"""
     success: bool
     plan_output: str
-
-
-# ============================================
-# DEPENDENCIES
-# ============================================
-
-async def get_current_user_id() -> str:
-    """
-    Extract user_id from JWT token.
-    
-    TODO: Implement JWT token validation and extraction.
-    This is a placeholder that should be replaced with actual JWT middleware
-    that validates the token and extracts the user_id (Cognito sub).
-    
-    Expected implementation:
-    1. Extract Authorization header
-    2. Validate JWT token signature
-    3. Extract 'sub' claim from token
-    4. Return user_id
-    
-    Raises:
-        HTTPException: 501 Not Implemented (placeholder)
-    
-    Returns:
-        str: User ID from JWT token
-    """
-    # This will be implemented with proper JWT middleware
-    # For now, raise an error to indicate it needs implementation
-    raise HTTPException(
-        status_code=501,
-        detail="JWT authentication not yet implemented"
-    )
 
 
 # ============================================
@@ -685,7 +643,6 @@ async def deployment_stream(
     Raises:
         HTTPException 404: Deployment not found or does not belong to user
         HTTPException 400: Invalid operation or deployment status
-        HTTPException 500: S3 bucket not configured
     """
     # Validate operation
     if operation not in ['apply', 'destroy']:
@@ -823,24 +780,12 @@ async def deployment_stream(
         # Deployment is already running, just connect to the stream
         logger.info(f"Deployment {deployment_id} is already running, connecting to stream")
     
-    # Resolve S3 bucket
-    bucket = os.environ.get("EZBUILT_TERRAFORM_SOURCE_BUCKET")
-    if not bucket:
-        raise HTTPException(
-            status_code=500,
-            detail="EZBUILT_TERRAFORM_SOURCE_BUCKET environment variable not set"
-        )
-    
     # Create SSE event generator
     async def event_generator():
         """Generate SSE events from terraform deployment stream"""
         try:
             async for event in stream_terraform_deployment_async(
                 deployment_id=str(deployment.id),
-                s3_prefix=plan.s3_prefix,
-                role_arn=aws_conn.role_arn,
-                external_id=aws_conn.external_id,
-                bucket=bucket,
                 operation=operation,  # type: ignore
             ):
                 # Format as SSE event

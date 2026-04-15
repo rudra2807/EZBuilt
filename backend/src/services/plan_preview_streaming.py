@@ -6,22 +6,17 @@ for real-time display. Uses Server-Sent Events (SSE) to stream to frontend.
 Runs in global thread pool to avoid blocking the event loop.
 """
 
-import os
 import logging
-import shutil
-import subprocess
-import time
-import uuid
 import re
-import asyncio
 from typing import Generator, AsyncGenerator, Dict, Any
-from concurrent.futures import ThreadPoolExecutor
 
-from src.services.aws_conn import assume_role
-from src.services.s3_service import download_prefix_to_tmp
 from src.services import terraform_executor
 from src.services.terraform_utils import get_terraform_temp_dir
-from src.utilities.text_utils import strip_ansi_codes
+from src.services.plan_preview_service import (
+    prepare_preview_workspace,
+    cleanup_preview_workspace,
+)
+from src.services.streaming_utils import stream_sync_generator_async
 
 logger = logging.getLogger(__name__)
 
@@ -111,21 +106,17 @@ def stream_terraform_plan(
     try:
         # Download files
         yield {'type': 'status', 'message': 'Downloading Terraform files from S3...'}
-        logger.info(f"Downloading files from s3://{bucket}/{s3_prefix} to {tmp_dir}")
-        download_prefix_to_tmp(bucket, s3_prefix, tmp_dir)
+        tmp_dir, env = prepare_preview_workspace(
+            s3_prefix=s3_prefix,
+            role_arn=role_arn,
+            external_id=external_id,
+            bucket=bucket,
+            plan_id=plan_id,
+        )
         
         # Assume IAM role
         yield {'type': 'status', 'message': 'Assuming AWS IAM role...'}
-        logger.info(f"Assuming role {role_arn}")
-        creds = assume_role(role_arn, external_id)
-        
-        env = os.environ.copy()
-        env.update({
-            "AWS_ACCESS_KEY_ID": creds["AccessKeyId"],
-            "AWS_SECRET_ACCESS_KEY": creds["SecretAccessKey"],
-            "AWS_SESSION_TOKEN": creds["SessionToken"],
-        })
-        
+
         # --- Terraform Init ---
         yield {'type': 'init_start'}
         
@@ -193,12 +184,7 @@ def stream_terraform_plan(
     
     finally:
         # Cleanup temp directory
-        try:
-            if os.path.exists(tmp_dir):
-                shutil.rmtree(tmp_dir)
-                logger.info(f"Cleaned up {tmp_dir}")
-        except Exception as cleanup_err:
-            logger.error(f"Failed to cleanup {tmp_dir}: {cleanup_err}")
+        cleanup_preview_workspace(tmp_dir)
         
         # Clear output queue
         terraform_executor.clear_output_queue(operation_id)
@@ -228,47 +214,13 @@ async def stream_terraform_plan_async(
     Yields:
         Dict events for SSE streaming
     """
-    import queue
-    import threading
-    
-    # Queue to pass events from thread to async generator
-    event_queue = queue.Queue()
-    exception_holder = []
-    
-    def run_in_thread():
-        """Run the synchronous generator in a background thread"""
-        try:
-            for event in stream_terraform_plan(
-                s3_prefix=s3_prefix,
-                role_arn=role_arn,
-                external_id=external_id,
-                bucket=bucket,
-                plan_id=plan_id,
-            ):
-                event_queue.put(event)
-        except Exception as e:
-            exception_holder.append(e)
-            event_queue.put({'type': 'error', 'message': str(e)})
-        finally:
-            event_queue.put(None)  # Signal completion
-    
-    # Start the thread using the global executor
-    executor = terraform_executor.get_global_executor()
-    future = executor.submit(run_in_thread)
-    
-    # Yield events from the queue
-    while True:
-        # Use run_in_executor to avoid blocking on queue.get()
-        loop = asyncio.get_event_loop()
-        event = await loop.run_in_executor(executor, event_queue.get)
-        
-        if event is None:
-            # Generator finished
-            break
-        
+    async for event in stream_sync_generator_async(
+        lambda: stream_terraform_plan(
+            s3_prefix=s3_prefix,
+            role_arn=role_arn,
+            external_id=external_id,
+            bucket=bucket,
+            plan_id=plan_id,
+        )
+    ):
         yield event
-        
-        # Check for exceptions
-        if exception_holder:
-            logger.error(f"Error in streaming thread: {exception_holder[0]}")
-            break

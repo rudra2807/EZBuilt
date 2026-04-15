@@ -12,6 +12,41 @@ logger = logging.getLogger(__name__)
 
 BASE_DEPLOYMENT_DIR = os.path.join(os.getcwd(), "deployments")
 
+
+def validate_terraform_directory(working_dir: str, *, backend: bool) -> ValidationResult:
+    """Run terraform init/validate inside an existing directory."""
+    init_command = ['terraform', 'init']
+    if not backend:
+        init_command.append('-backend=false')
+
+    init_result = subprocess.run(
+        init_command,
+        cwd=working_dir,
+        capture_output=True,
+        text=True
+    )
+
+    if init_result.returncode != 0:
+        return ValidationResult(
+            valid=False,
+            errors=strip_ansi_codes(init_result.stderr or init_result.stdout)
+        )
+
+    validate_result = subprocess.run(
+        ['terraform', 'validate'],
+        cwd=working_dir,
+        capture_output=True,
+        text=True
+    )
+
+    if validate_result.returncode != 0:
+        return ValidationResult(
+            valid=False,
+            errors=strip_ansi_codes(validate_result.stderr or validate_result.stdout)
+        )
+
+    return ValidationResult(valid=True, errors=None)
+
 def validate_terraform(tf_code: str, deployment_id: str) -> ValidationResult:
     """Run terraform validation"""
 
@@ -24,39 +59,7 @@ def validate_terraform(tf_code: str, deployment_id: str) -> ValidationResult:
         tf_file = os.path.join(deployment_dir, 'main.tf')
         with open(tf_file, 'w', encoding="utf-8") as f:
             f.write(tf_code)
-
-        # terraform init
-        init_result = subprocess.run(
-            ['terraform', 'init'],
-            cwd=deployment_dir,
-            capture_output=True,
-            text=True
-        )
-        
-        if init_result.returncode != 0:
-            return ValidationResult(
-                valid=False,
-                errors=strip_ansi_codes(init_result.stderr or init_result.stdout)
-            )
-        
-        # terraform validate
-        validate_result = subprocess.run(
-            ['terraform', 'validate'],
-            cwd=deployment_dir,
-            capture_output=True,
-            text=True
-        )
-        
-        if validate_result.returncode != 0:
-            return ValidationResult(
-                valid=False,
-                errors=strip_ansi_codes(validate_result.stderr or validate_result.stdout)
-            )
-
-        return ValidationResult(
-            valid=True,
-            errors=None
-        )
+        return validate_terraform_directory(deployment_dir, backend=True)
     
     except Exception as e:
         return ValidationResult(
@@ -114,40 +117,13 @@ def validate_terraform_from_s3(
                 errors=f"Failed to download files from S3: {str(e)}"
             )
         
-        # Run terraform init -backend=false
-        logger.info(f"Running terraform init in {tmp_dir}")
-        init_result = subprocess.run(
-            ['terraform', 'init', '-backend=false'],
-            cwd=tmp_dir,
-            capture_output=True,
-            text=True
-        )
-        
-        if init_result.returncode != 0:
-            logger.error(f"Terraform init failed: {init_result.stderr}")
-            return ValidationResult(
-                valid=False,
-                errors=strip_ansi_codes(init_result.stderr or init_result.stdout)
-            )
-        
-        # Run terraform validate
-        logger.info(f"Running terraform validate in {tmp_dir}")
-        validate_result = subprocess.run(
-            ['terraform', 'validate'],
-            cwd=tmp_dir,
-            capture_output=True,
-            text=True
-        )
-        
-        if validate_result.returncode != 0:
-            logger.error(f"Terraform validate failed: {validate_result.stderr}")
-            return ValidationResult(
-                valid=False,
-                errors=strip_ansi_codes(validate_result.stderr or validate_result.stdout)
-            )
-        
-        logger.info("Terraform validation successful")
-        return ValidationResult(valid=True, errors=None)
+        logger.info(f"Running terraform validation in {tmp_dir}")
+        result = validate_terraform_directory(tmp_dir, backend=False)
+        if not result.valid:
+            logger.error(f"Terraform validation failed: {result.errors}")
+        else:
+            logger.info("Terraform validation successful")
+        return result
     
     except Exception as e:
         logger.error(f"Validation error: {str(e)}")

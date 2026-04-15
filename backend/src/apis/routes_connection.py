@@ -3,7 +3,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.services.aws_conn import assume_role, generate_external_id
 from src.utilities.schemas import CFNLinkRequest, RoleArnCallback
 from src.database import get_db, UserRepository, AWSIntegrationRepository, IntegrationStatus
-from datetime import datetime
 
 
 router = APIRouter(prefix="/api", tags=["connections"])

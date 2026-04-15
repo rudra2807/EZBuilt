@@ -43,37 +43,3 @@ export function exportTerraformPlan(
 ) {
   downloadTextFile(code, filename, "text/plain");
 }
-
-/**
- * Export summary as JSON
- */
-export function exportSummaryJSON(
-  summary: any,
-  filename: string = "terraform-summary.json",
-) {
-  const content = JSON.stringify(summary, null, 2);
-  downloadTextFile(content, filename, "application/json");
-}
-
-/**
- * Export deployment history as CSV
- */
-export function exportDeploymentHistoryCSV(
-  deployments: any[],
-  filename: string = "deployment-history.csv",
-) {
-  const headers = ["ID", "Status", "Operation", "Created At", "Completed At"];
-  const rows = deployments.map((d) => [
-    d.id,
-    d.status,
-    d.operation || "apply",
-    d.created_at,
-    d.completed_at || "N/A",
-  ]);
-
-  const csv = [headers.join(","), ...rows.map((row) => row.join(","))].join(
-    "\n",
-  );
-
-  downloadTextFile(csv, filename, "text/csv");
-}

@@ -71,7 +71,7 @@ def _make_aws_conn(user_id: str, conn_id=None) -> AWSIntegration:
 # ---------------------------------------------------------------------------
 
 @given(st.uuids(), st.uuids())
-@settings(max_examples=100)
+@settings(max_examples=100, database=None)
 def test_ownership_enforcement_returns_404_for_mismatched_user(plan_owner_uuid, requester_uuid):
     """
     For any pair of distinct UUIDs used as plan owner vs requester,
@@ -132,7 +132,7 @@ NON_CONNECTED_STATUSES = [s for s in IntegrationStatus if s != IntegrationStatus
 
 
 @given(st.sampled_from(NON_CONNECTED_STATUSES))
-@settings(max_examples=50)
+@settings(max_examples=50, database=None)
 def test_connection_validation_returns_400_for_non_connected_status(non_connected_status):
     """
     For any non-connected AWSIntegration status, the endpoint SHALL return
@@ -250,7 +250,7 @@ def test_plan_preview_service_cleans_up_on_failure(
 # ---------------------------------------------------------------------------
 
 @given(st.booleans(), st.text())
-@settings(max_examples=100)
+@settings(max_examples=100, database=None)
 @patch.dict(os.environ, {"EZBUILT_TERRAFORM_SOURCE_BUCKET": "test-bucket"})
 def test_response_schema_invariant_for_valid_request(service_success, service_output):
     """

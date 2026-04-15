@@ -22,6 +22,7 @@ from unittest.mock import patch, MagicMock
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
 from src.services.s3_service import S3ServiceError
+from src.services.terraform_exec import validate_terraform_directory
 from src.utilities.schemas import ValidationResult
 
 
@@ -64,53 +65,25 @@ output "bucket_name" {
 }
 """
         
-        # Mock S3 download to create files locally
-        with patch('src.services.s3_service.download_prefix_to_tmp') as mock_download:
-            # Create tmp directory and write file
-            os.makedirs(self.tmp_dir, exist_ok=True)
-            tf_file = os.path.join(self.tmp_dir, "main.tf")
-            with open(tf_file, 'w') as f:
-                f.write(valid_tf_code)
-            
-            mock_download.return_value = [tf_file]
-            
-            # Run validation manually (simulating validate_terraform_from_s3)
-            try:
-                # Download files (mocked)
-                downloaded_files = mock_download(self.test_bucket, self.s3_prefix, self.tmp_dir)
-                
-                # Run terraform init -backend=false
-                init_result = subprocess.run(
-                    ['terraform', 'init', '-backend=false'],
-                    cwd=self.tmp_dir,
-                    capture_output=True,
-                    text=True
-                )
-                
-                if init_result.returncode != 0:
-                    result = ValidationResult(valid=False, errors=init_result.stderr or init_result.stdout)
-                else:
-                    # Run terraform validate
-                    validate_result = subprocess.run(
-                        ['terraform', 'validate'],
-                        cwd=self.tmp_dir,
-                        capture_output=True,
-                        text=True
-                    )
-                    
-                    if validate_result.returncode != 0:
-                        result = ValidationResult(valid=False, errors=validate_result.stderr or validate_result.stdout)
-                    else:
-                        result = ValidationResult(valid=True, errors=None)
-            finally:
-                # Cleanup
-                if os.path.exists(self.tmp_dir):
-                    shutil.rmtree(self.tmp_dir)
-            
-            # Assertions
-            self.assertIsInstance(result, ValidationResult)
-            self.assertTrue(result.valid, f"Expected valid=True, got errors: {result.errors}")
-            self.assertIsNone(result.errors)
+        os.makedirs(self.tmp_dir, exist_ok=True)
+        tf_file = os.path.join(self.tmp_dir, "main.tf")
+        with open(tf_file, 'w') as f:
+            f.write(valid_tf_code)
+
+        try:
+            with patch('src.services.terraform_exec.subprocess.run') as mock_run:
+                mock_run.side_effect = [
+                    MagicMock(returncode=0, stdout='Init success', stderr=''),
+                    MagicMock(returncode=0, stdout='Validate success', stderr=''),
+                ]
+                result = validate_terraform_directory(self.tmp_dir, backend=False)
+        finally:
+            if os.path.exists(self.tmp_dir):
+                shutil.rmtree(self.tmp_dir)
+
+        self.assertIsInstance(result, ValidationResult)
+        self.assertTrue(result.valid, f"Expected valid=True, got errors: {result.errors}")
+        self.assertIsNone(result.errors)
     
     def test_validate_with_invalid_terraform_code(self):
         """Test validation with invalid Terraform code (syntax errors)"""

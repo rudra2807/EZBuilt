@@ -15,6 +15,7 @@ import sys
 import asyncio
 from hypothesis import given, strategies as st, settings
 from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession, async_sessionmaker
+from sqlalchemy.pool import NullPool
 from fastapi import HTTPException
 
 # Add backend to path
@@ -32,7 +33,7 @@ DATABASE_URL = "postgresql+asyncpg://postgres:master@localhost:5432/ezbuilt_test
 
 async def create_db_session():
     """Create a database session for testing"""
-    engine = create_async_engine(DATABASE_URL, echo=False, poolclass=None)
+    engine = create_async_engine(DATABASE_URL, echo=False, poolclass=NullPool)
     AsyncSessionLocal = async_sessionmaker(
         engine,
         class_=AsyncSession,
@@ -47,7 +48,7 @@ async def create_db_session():
 
 
 @pytest.mark.asyncio
-@settings(max_examples=100, deadline=None)
+@settings(max_examples=100, deadline=None, database=None)
 @given(
     user_suffix=st.text(min_size=1, max_size=20, alphabet=st.characters(whitelist_categories=('Lu', 'Ll', 'Nd'))),
     plan_suffix=st.text(min_size=1, max_size=20, alphabet=st.characters(whitelist_categories=('Lu', 'Ll', 'Nd'))),
@@ -61,7 +62,7 @@ async def test_property_deployment_initial_state(user_suffix, plan_suffix):
     always be "started".
     """
     # Create a fresh database session for this test iteration
-    engine = create_async_engine(DATABASE_URL, echo=False, poolclass=None)
+    engine = create_async_engine(DATABASE_URL, echo=False, poolclass=NullPool)
     AsyncSessionLocal = async_sessionmaker(
         engine,
         class_=AsyncSession,
@@ -134,7 +135,7 @@ async def test_property_deployment_initial_state(user_suffix, plan_suffix):
 
 
 @pytest.mark.asyncio
-@settings(max_examples=100, deadline=None)
+@settings(max_examples=100, deadline=None, database=None)
 @given(
     user_suffix=st.text(min_size=1, max_size=20, alphabet=st.characters(whitelist_categories=('Lu', 'Ll', 'Nd'))),
     plan_suffix=st.text(min_size=1, max_size=20, alphabet=st.characters(whitelist_categories=('Lu', 'Ll', 'Nd'))),
@@ -149,7 +150,7 @@ async def test_property_aws_connection_validation(user_suffix, plan_suffix, aws_
     the system should reject the request with a 400 Bad Request error.
     """
     # Create a fresh database session for this test iteration
-    engine = create_async_engine(DATABASE_URL, echo=False, poolclass=None)
+    engine = create_async_engine(DATABASE_URL, echo=False, poolclass=NullPool)
     AsyncSessionLocal = async_sessionmaker(
         engine,
         class_=AsyncSession,
@@ -192,6 +193,7 @@ async def test_property_aws_connection_validation(user_suffix, plan_suffix, aws_
             
             # Create deploy request
             request = DeployRequest(
+                user_id=user_id,
                 terraform_plan_id=plan.id,
                 aws_connection_id=aws_conn.id
             )
@@ -204,7 +206,6 @@ async def test_property_aws_connection_validation(user_suffix, plan_suffix, aws_
                 await deploy(
                     request=request,
                     background_tasks=background_tasks,
-                    user_id=user_id,
                     db=db_session
                 )
             
@@ -235,7 +236,7 @@ async def test_property_aws_connection_validation(user_suffix, plan_suffix, aws_
 
 
 @pytest.mark.asyncio
-@settings(max_examples=100, deadline=None)
+@settings(max_examples=100, deadline=None, database=None)
 @given(
     user_suffix=st.text(min_size=1, max_size=20, alphabet=st.characters(whitelist_categories=('Lu', 'Ll', 'Nd'))),
     plan_suffix=st.text(min_size=1, max_size=20, alphabet=st.characters(whitelist_categories=('Lu', 'Ll', 'Nd'))),
@@ -245,7 +246,6 @@ async def test_property_aws_connection_validation(user_suffix, plan_suffix, aws_
         DeploymentStatus.RUNNING,
         DeploymentStatus.FAILED,
         DeploymentStatus.DESTROYED,
-        DeploymentStatus.DESTROY_FAILED
     ])
 )
 async def test_property_destroy_status_validation(user_suffix, plan_suffix, deployment_status):
@@ -257,7 +257,7 @@ async def test_property_destroy_status_validation(user_suffix, plan_suffix, depl
     indicating the current status.
     """
     # Create a fresh database session for this test iteration
-    engine = create_async_engine(DATABASE_URL, echo=False, poolclass=None)
+    engine = create_async_engine(DATABASE_URL, echo=False, poolclass=NullPool)
     AsyncSessionLocal = async_sessionmaker(
         engine,
         class_=AsyncSession,
@@ -312,31 +312,30 @@ async def test_property_destroy_status_validation(user_suffix, plan_suffix, depl
             
             # Create destroy request
             from src.apis.routes_deployment import destroy, DestroyRequest
-            request = DestroyRequest(deployment_id=deployment.id)
+            request = DestroyRequest(user_id=user_id, deployment_id=deployment.id)
             
             # Create mock background tasks
             background_tasks = MagicMock()
             
-            # Property: Attempting to destroy deployment with non-success status should raise 400 error
+            # Property: Attempting to destroy deployment with non-success status should raise 409 error
             with pytest.raises(HTTPException) as exc_info:
                 await destroy(
                     request=request,
                     background_tasks=background_tasks,
-                    user_id=user_id,
                     db=db_session
                 )
             
-            # Verify the error is 400 Bad Request
-            assert exc_info.value.status_code == 400, \
-                f"Expected status code 400 for deployment with status {deployment_status.value}, but got {exc_info.value.status_code}"
+            # Verify the error is 409 Conflict
+            assert exc_info.value.status_code == 409, \
+                f"Expected status code 409 for deployment with status {deployment_status.value}, but got {exc_info.value.status_code}"
             
             # Verify the error message mentions "cannot destroy"
             assert "cannot destroy" in exc_info.value.detail.lower(), \
                 f"Expected error message to mention 'cannot destroy', but got: {exc_info.value.detail}"
             
-            # Verify the error message mentions "must be success"
-            assert "must be success" in exc_info.value.detail.lower(), \
-                f"Expected error message to mention 'must be success', but got: {exc_info.value.detail}"
+            # Verify the error message mentions the allowed destroy states
+            assert "must be success or destroy_failed" in exc_info.value.detail.lower(), \
+                f"Expected error message to mention 'must be success or destroy_failed', but got: {exc_info.value.detail}"
             
             # Verify the error message includes the actual status
             assert deployment_status.value in exc_info.value.detail.lower(), \
@@ -359,7 +358,7 @@ async def test_property_destroy_status_validation(user_suffix, plan_suffix, depl
 
 
 @pytest.mark.asyncio
-@settings(max_examples=100, deadline=None)
+@settings(max_examples=100, deadline=None, database=None)
 @given(
     owner_suffix=st.text(min_size=1, max_size=20, alphabet=st.characters(whitelist_categories=('Lu', 'Ll', 'Nd'))),
     other_suffix=st.text(min_size=1, max_size=20, alphabet=st.characters(whitelist_categories=('Lu', 'Ll', 'Nd'))),
@@ -373,7 +372,7 @@ async def test_property_unauthorized_access_returns_403(owner_suffix, other_suff
     not belong to them, the system should return a 403 Forbidden error.
     """
     # Create a fresh database session for this test iteration
-    engine = create_async_engine(DATABASE_URL, echo=False, poolclass=None)
+    engine = create_async_engine(DATABASE_URL, echo=False, poolclass=NullPool)
     AsyncSessionLocal = async_sessionmaker(
         engine,
         class_=AsyncSession,
@@ -455,14 +454,13 @@ async def test_property_unauthorized_access_returns_403(owner_suffix, other_suff
             # TEST 2: OTHER user tries to DESTROY deployment (should get 403)
             from src.apis.routes_deployment import destroy, DestroyRequest
             
-            destroy_request = DestroyRequest(deployment_id=deployment.id)
+            destroy_request = DestroyRequest(user_id=other_user_id, deployment_id=deployment.id)
             background_tasks = MagicMock()
             
             with pytest.raises(HTTPException) as exc_info:
                 await destroy(
                     request=destroy_request,
                     background_tasks=background_tasks,
-                    user_id=other_user_id,  # Different user trying to destroy
                     db=db_session
                 )
             

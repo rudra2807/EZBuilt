@@ -14,6 +14,7 @@ import os
 import sys
 from unittest.mock import AsyncMock, MagicMock, patch
 from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession, async_sessionmaker
+from sqlalchemy.pool import NullPool
 
 # Add backend to path
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
@@ -22,6 +23,7 @@ from src.database.models import User, TerraformPlan, AWSIntegration, Deployment,
 from src.database.repositories import DeploymentRepository
 from src.apis.routes_deployment import deploy, destroy, DeployRequest, DestroyRequest
 from src.services.deployment_service import execute_terraform_apply, execute_terraform_destroy
+from src.services.terraform_utils import get_terraform_temp_dir
 
 
 # Use local test database
@@ -77,7 +79,7 @@ async def test_complete_deploy_flow():
     4. Database is updated with final status
     """
     # Create database session
-    engine = create_async_engine(DATABASE_URL, echo=False, poolclass=None)
+    engine = create_async_engine(DATABASE_URL, echo=False, poolclass=NullPool)
     AsyncSessionLocal = async_sessionmaker(
         engine,
         class_=AsyncSession,
@@ -91,6 +93,7 @@ async def test_complete_deploy_flow():
             
             # Create deploy request
             request = DeployRequest(
+                user_id=user_id,
                 terraform_plan_id=plan.id,
                 aws_connection_id=aws_conn.id
             )
@@ -102,7 +105,6 @@ async def test_complete_deploy_flow():
             response = await deploy(
                 request=request,
                 background_tasks=background_tasks,
-                user_id=user_id,
                 db=db_session
             )
             
@@ -132,7 +134,9 @@ async def test_complete_deploy_flow():
             # Step 2: Simulate background task execution with mocked Terraform
             with patch('src.services.deployment_service.download_prefix_to_tmp') as mock_download, \
                  patch('src.services.deployment_service.assume_role') as mock_assume, \
-                 patch('src.services.deployment_service.subprocess.run') as mock_subprocess, \
+                 patch('src.services.deployment_service.terraform_executor.execute_terraform_init') as mock_init, \
+                 patch('src.services.deployment_service.terraform_executor.execute_terraform_plan') as mock_plan, \
+                 patch('src.services.deployment_service.terraform_executor.execute_terraform_apply') as mock_apply, \
                  patch.dict(os.environ, {'TERRAFORM_SOURCE_BUCKET': 'test-bucket'}):
                 
                 # Mock successful S3 download
@@ -146,11 +150,9 @@ async def test_complete_deploy_flow():
                 }
                 
                 # Mock successful Terraform commands
-                mock_subprocess.side_effect = [
-                    MagicMock(returncode=0, stdout='Terraform initialized', stderr=''),  # init
-                    MagicMock(returncode=0, stdout='Plan: 2 to add, 0 to change', stderr=''),  # plan
-                    MagicMock(returncode=0, stdout='Apply complete! Resources: 2 added', stderr='')  # apply
-                ]
+                mock_init.return_value = {'success': True, 'output': 'Terraform initialized'}
+                mock_plan.return_value = {'success': True, 'output': 'Plan: 2 to add, 0 to change'}
+                mock_apply.return_value = {'success': True, 'output': 'Apply complete! Resources: 2 added'}
                 
                 # Execute background task
                 await execute_terraform_apply(
@@ -189,7 +191,7 @@ async def test_complete_destroy_flow():
     4. Database is updated with final status
     """
     # Create database session
-    engine = create_async_engine(DATABASE_URL, echo=False, poolclass=None)
+    engine = create_async_engine(DATABASE_URL, echo=False, poolclass=NullPool)
     AsyncSessionLocal = async_sessionmaker(
         engine,
         class_=AsyncSession,
@@ -216,7 +218,7 @@ async def test_complete_destroy_flow():
             deployment_id = deployment.id
             
             # Create destroy request
-            request = DestroyRequest(deployment_id=deployment_id)
+            request = DestroyRequest(user_id=user_id, deployment_id=deployment_id)
             
             # Mock background tasks
             background_tasks = MagicMock()
@@ -225,7 +227,6 @@ async def test_complete_destroy_flow():
             response = await destroy(
                 request=request,
                 background_tasks=background_tasks,
-                user_id=user_id,
                 db=db_session
             )
             
@@ -243,13 +244,17 @@ async def test_complete_destroy_flow():
             
             # Step 2: Simulate background task execution with mocked Terraform
             # Create temp directory for the test
-            tmp_dir = f"/tmp/{deployment_id}"
+            tmp_dir = get_terraform_temp_dir('deploy', str(deployment_id))
             os.makedirs(tmp_dir, exist_ok=True)
             
             try:
-                with patch('src.services.deployment_service.assume_role') as mock_assume, \
-                     patch('src.services.deployment_service.subprocess.run') as mock_subprocess:
+                with patch('src.services.deployment_service.download_prefix_to_tmp') as mock_download, \
+                     patch('src.services.deployment_service.assume_role') as mock_assume, \
+                     patch('src.services.deployment_service.terraform_executor.execute_terraform_init') as mock_init, \
+                     patch('src.services.deployment_service.terraform_executor.execute_terraform_destroy') as mock_destroy, \
+                     patch.dict(os.environ, {'TERRAFORM_SOURCE_BUCKET': 'test-bucket'}):
                     
+                    mock_download.return_value = ['main.tf', 'terraform.tfstate']
                     # Mock successful role assumption
                     mock_assume.return_value = {
                         'AccessKeyId': 'test-key',
@@ -257,12 +262,8 @@ async def test_complete_destroy_flow():
                         'SessionToken': 'test-token'
                     }
                     
-                    # Mock successful Terraform destroy
-                    mock_subprocess.return_value = MagicMock(
-                        returncode=0,
-                        stdout='Destroy complete! Resources: 2 destroyed',
-                        stderr=''
-                    )
+                    mock_init.return_value = {'success': True, 'output': 'Terraform initialized'}
+                    mock_destroy.return_value = {'success': True, 'output': 'Destroy complete! Resources: 2 destroyed'}
                     
                     # Execute background task
                     await execute_terraform_destroy(
@@ -304,7 +305,7 @@ async def test_deployment_status_transitions():
     - SUCCESS → STARTED → RUNNING → DESTROY_FAILED (for failed destroy)
     """
     # Create database session
-    engine = create_async_engine(DATABASE_URL, echo=False, poolclass=None)
+    engine = create_async_engine(DATABASE_URL, echo=False, poolclass=NullPool)
     AsyncSessionLocal = async_sessionmaker(
         engine,
         class_=AsyncSession,
@@ -438,7 +439,7 @@ async def test_deploy_flow_with_s3_failure():
     status is updated to FAILED with error message.
     """
     # Create database session
-    engine = create_async_engine(DATABASE_URL, echo=False, poolclass=None)
+    engine = create_async_engine(DATABASE_URL, echo=False, poolclass=NullPool)
     AsyncSessionLocal = async_sessionmaker(
         engine,
         class_=AsyncSession,
@@ -502,7 +503,7 @@ async def test_deploy_flow_with_terraform_failure():
     status is updated to FAILED with error message.
     """
     # Create database session
-    engine = create_async_engine(DATABASE_URL, echo=False, poolclass=None)
+    engine = create_async_engine(DATABASE_URL, echo=False, poolclass=NullPool)
     AsyncSessionLocal = async_sessionmaker(
         engine,
         class_=AsyncSession,
@@ -527,7 +528,9 @@ async def test_deploy_flow_with_terraform_failure():
             # Simulate background task with Terraform failure
             with patch('src.services.deployment_service.download_prefix_to_tmp') as mock_download, \
                  patch('src.services.deployment_service.assume_role') as mock_assume, \
-                 patch('src.services.deployment_service.subprocess.run') as mock_subprocess, \
+                 patch('src.services.deployment_service.terraform_executor.execute_terraform_init') as mock_init, \
+                 patch('src.services.deployment_service.terraform_executor.execute_terraform_plan') as mock_plan, \
+                 patch('src.services.deployment_service.terraform_executor.execute_terraform_apply') as mock_apply, \
                  patch.dict(os.environ, {'TERRAFORM_SOURCE_BUCKET': 'test-bucket'}):
                 
                 # Mock successful S3 download
@@ -541,11 +544,9 @@ async def test_deploy_flow_with_terraform_failure():
                 }
                 
                 # Mock Terraform init success, but apply failure
-                mock_subprocess.side_effect = [
-                    MagicMock(returncode=0, stdout='Init success', stderr=''),  # init
-                    MagicMock(returncode=0, stdout='Plan success', stderr=''),  # plan
-                    MagicMock(returncode=1, stdout='', stderr='Error: Resource creation failed')  # apply
-                ]
+                mock_init.return_value = {'success': True, 'output': 'Init success'}
+                mock_plan.return_value = {'success': True, 'output': 'Plan success'}
+                mock_apply.return_value = {'success': False, 'output': 'Error: Resource creation failed'}
                 
                 # Execute background task
                 await execute_terraform_apply(
@@ -608,7 +609,7 @@ def deployment_operation_sequence(draw):
 
 
 @pytest.mark.asyncio
-@settings(max_examples=100, deadline=None)
+@settings(max_examples=100, deadline=None, database=None)
 @given(operations=deployment_operation_sequence())
 async def test_property_deployment_state_transitions(operations):
     """
@@ -622,7 +623,7 @@ async def test_property_deployment_state_transitions(operations):
     - Destroy from "success" transitions through "started" → "running" → "destroyed" or "destroy_failed"
     """
     # Create database session
-    engine = create_async_engine(DATABASE_URL, echo=False, poolclass=None)
+    engine = create_async_engine(DATABASE_URL, echo=False, poolclass=NullPool)
     AsyncSessionLocal = async_sessionmaker(
         engine,
         class_=AsyncSession,
@@ -791,7 +792,7 @@ async def test_property_deployment_state_transitions(operations):
 
 
 @pytest.mark.asyncio
-@settings(max_examples=100, deadline=None)
+@settings(max_examples=100, deadline=None, database=None)
 @given(
     terminal_status=st.sampled_from([
         DeploymentStatus.SUCCESS,
@@ -810,7 +811,7 @@ async def test_property_completed_timestamp_on_terminal_states(terminal_status, 
     the completed_at timestamp should be set to a non-null value.
     """
     # Create database session
-    engine = create_async_engine(DATABASE_URL, echo=False, poolclass=None)
+    engine = create_async_engine(DATABASE_URL, echo=False, poolclass=NullPool)
     AsyncSessionLocal = async_sessionmaker(
         engine,
         class_=AsyncSession,

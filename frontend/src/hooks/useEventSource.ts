@@ -7,7 +7,7 @@ import { useEffect, useRef, useState } from "react";
 
 export interface SSEEvent {
   type: string;
-  [key: string]: any;
+  [key: string]: unknown;
 }
 
 interface UseEventSourceOptions {
@@ -38,8 +38,9 @@ export const useEventSource = (
   const [retryCount, setRetryCount] = useState(0);
 
   const eventSourceRef = useRef<EventSource | null>(null);
-  const retryTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+  const retryTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isCompletedRef = useRef(false);
+  const retryCountRef = useRef(0);
 
   const connect = () => {
     if (!url) return;
@@ -63,12 +64,15 @@ export const useEventSource = (
         setIsConnected(true);
         setIsReconnecting(false);
         setError(null);
-        setRetryCount(0); // Reset retry count on successful connection
       };
 
       eventSource.onmessage = (event) => {
         try {
           const data: SSEEvent = JSON.parse(event.data);
+
+          // Reset retry tracking once the stream is actually flowing.
+          retryCountRef.current = 0;
+          setRetryCount(0);
 
           // Handle completion event
           if (data.type === "complete") {
@@ -95,13 +99,16 @@ export const useEventSource = (
         }
 
         // Attempt automatic reconnection
-        if (retryCount < maxRetries) {
-          const delay = retryDelay * Math.pow(2, retryCount); // Exponential backoff
+        const currentRetryCount = retryCountRef.current;
+        if (currentRetryCount < maxRetries) {
+          const nextRetryCount = currentRetryCount + 1;
+          const delay = retryDelay * Math.pow(2, currentRetryCount); // Exponential backoff
           setIsReconnecting(true);
-          setRetryCount((prev) => prev + 1);
+          retryCountRef.current = nextRetryCount;
+          setRetryCount(nextRetryCount);
 
           console.log(
-            `Reconnecting in ${delay}ms (attempt ${retryCount + 1}/${maxRetries})...`,
+            `Reconnecting in ${delay}ms (attempt ${nextRetryCount}/${maxRetries})...`,
           );
 
           retryTimeoutRef.current = setTimeout(() => {
@@ -142,6 +149,7 @@ export const useEventSource = (
   useEffect(() => {
     if (autoConnect && url) {
       isCompletedRef.current = false; // Reset completion flag
+      retryCountRef.current = 0;
       setRetryCount(0); // Reset retry count
       connect();
     }

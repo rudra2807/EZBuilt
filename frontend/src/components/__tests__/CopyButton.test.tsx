@@ -9,7 +9,7 @@
  * - Error handling
  */
 
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { CopyButton } from '../CopyButton';
 
 describe('CopyButton', () => {
@@ -124,11 +124,11 @@ describe('CopyButton', () => {
                 clipboard: undefined,
             });
             // Mock execCommand
-            (document as any).execCommand = jest.fn().mockReturnValue(true);
+            (document as typeof document & { execCommand?: jest.Mock }).execCommand = jest.fn().mockReturnValue(true);
         });
 
         afterEach(() => {
-            delete (document as any).execCommand;
+            delete (document as typeof document & { execCommand?: jest.Mock }).execCommand;
         });
 
         it('should use execCommand fallback when clipboard API is unavailable', async () => {
@@ -138,7 +138,7 @@ describe('CopyButton', () => {
             fireEvent.click(button);
 
             await waitFor(() => {
-                expect((document as any).execCommand).toHaveBeenCalledWith('copy');
+                expect((document as typeof document & { execCommand?: jest.Mock }).execCommand).toHaveBeenCalledWith('copy');
                 expect(screen.getByText('Copied!')).toBeInTheDocument();
             });
         });

@@ -1,17 +1,20 @@
-from datetime import datetime
 from fastapi import APIRouter, HTTPException, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 import os
 import logging
 
-from src.services.terraform_exec import validate_terraform_from_s3, validate_terraform
+from src.services.terraform_exec import (
+    validate_terraform_from_s3,
+    validate_terraform,
+    validate_terraform_directory,
+)
 from src.services.structure_requirements import generate_terraform_code, structure_requirements
 from src.services.terraform_store import get_terraform_plan_from_db
 from src.services.s3_service import upload_terraform_files, S3ServiceError
 from src.services.terraform_fix import fix_terraform_validation_errors
 from src.database.connection import get_db
 from src.database.repositories import TerraformPlanRepository
-from src.utilities.schemas import UpdateTerraformRequest, UserRequirements, ValidationResult
+from src.utilities.schemas import UpdateTerraformRequest, UserRequirements
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api", tags=["requirements"])
@@ -308,40 +311,11 @@ async def update_terraform_endpoint(
                         f.write(request.code)
                     print(f"[API] Replaced main.tf with edited content")
                     
-                    # Run terraform init
-                    import subprocess
-                    from src.utilities.text_utils import strip_ansi_codes
-                    
-                    print(f"[API] Running terraform init in {tmp_dir}")
-                    init_result = subprocess.run(
-                        ['terraform', 'init', '-backend=false'],
-                        cwd=tmp_dir,
-                        capture_output=True,
-                        text=True
+                    print(f"[API] Running terraform validation in {tmp_dir}")
+                    validation_result = validate_terraform_directory(
+                        tmp_dir,
+                        backend=False,
                     )
-                    
-                    if init_result.returncode != 0:
-                        validation_result = ValidationResult(
-                            valid=False,
-                            errors=strip_ansi_codes(init_result.stderr or init_result.stdout)
-                        )
-                    else:
-                        # Run terraform validate
-                        print(f"[API] Running terraform validate in {tmp_dir}")
-                        validate_result = subprocess.run(
-                            ['terraform', 'validate'],
-                            cwd=tmp_dir,
-                            capture_output=True,
-                            text=True
-                        )
-                        
-                        if validate_result.returncode != 0:
-                            validation_result = ValidationResult(
-                                valid=False,
-                                errors=strip_ansi_codes(validate_result.stderr or validate_result.stdout)
-                            )
-                        else:
-                            validation_result = ValidationResult(valid=True, errors=None)
                     
                 finally:
                     # Clean up temporary directory

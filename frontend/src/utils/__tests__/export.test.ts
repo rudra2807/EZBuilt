@@ -93,8 +93,7 @@ describe("exportTerminalOutput", () => {
   });
 
   describe("Content Formatting", () => {
-    it("should join lines with newlines", () => {
-      const blobSpy = jest.spyOn(global, "Blob");
+    it("should join lines with newlines", async () => {
       const lines = [
         { text: "Line 1" },
         { text: "Line 2" },
@@ -103,9 +102,16 @@ describe("exportTerminalOutput", () => {
 
       exportTerminalOutput(lines);
 
-      expect(blobSpy).toHaveBeenCalledWith(["Line 1\nLine 2\nLine 3"], {
-        type: "text/plain",
+      const blobArg = (global.URL.createObjectURL as jest.Mock).mock.calls[0][0];
+      expect(blobArg).toBeInstanceOf(Blob);
+      expect(blobArg.type).toBe("text/plain");
+      const text = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result as string);
+        reader.onerror = () => reject(reader.error);
+        reader.readAsText(blobArg);
       });
+      expect(text).toBe("Line 1\nLine 2\nLine 3");
     });
 
     it("should handle ANSI color codes", () => {
@@ -135,14 +141,13 @@ describe("exportTerminalOutput", () => {
 
   describe("Blob Creation", () => {
     it("should create blob with correct content type", () => {
-      const blobSpy = jest.spyOn(global, "Blob");
       const lines = [{ text: "test output" }];
 
       exportTerminalOutput(lines);
 
-      expect(blobSpy).toHaveBeenCalledWith(["test output"], {
-        type: "text/plain",
-      });
+      const blobArg = (global.URL.createObjectURL as jest.Mock).mock.calls[0][0];
+      expect(blobArg).toBeInstanceOf(Blob);
+      expect(blobArg.type).toBe("text/plain");
     });
 
     it("should create object URL from blob", () => {
@@ -281,13 +286,11 @@ output "instance_id" {
 
   describe("Blob Creation", () => {
     it("should create blob with correct content type", () => {
-      const blobSpy = jest.spyOn(global, "Blob");
-
       exportTerraformPlan('resource "aws_vpc" "main" {}');
 
-      expect(blobSpy).toHaveBeenCalledWith(['resource "aws_vpc" "main" {}'], {
-        type: "text/plain",
-      });
+      const blobArg = (global.URL.createObjectURL as jest.Mock).mock.calls[0][0];
+      expect(blobArg).toBeInstanceOf(Blob);
+      expect(blobArg.type).toBe("text/plain");
     });
   });
 });
@@ -330,22 +333,18 @@ describe("downloadTextFile", () => {
   });
 
   it("should use custom mime type", () => {
-    const blobSpy = jest.spyOn(global, "Blob");
-
     downloadTextFile('{"key": "value"}', "data.json", "application/json");
 
-    expect(blobSpy).toHaveBeenCalledWith(['{"key": "value"}'], {
-      type: "application/json",
-    });
+    const blobArg = (global.URL.createObjectURL as jest.Mock).mock.calls[0][0];
+    expect(blobArg).toBeInstanceOf(Blob);
+    expect(blobArg.type).toBe("application/json");
   });
 
   it("should default to text/plain mime type", () => {
-    const blobSpy = jest.spyOn(global, "Blob");
-
     downloadTextFile("plain text", "file.txt");
 
-    expect(blobSpy).toHaveBeenCalledWith(["plain text"], {
-      type: "text/plain",
-    });
+    const blobArg = (global.URL.createObjectURL as jest.Mock).mock.calls[0][0];
+    expect(blobArg).toBeInstanceOf(Blob);
+    expect(blobArg.type).toBe("text/plain");
   });
 });

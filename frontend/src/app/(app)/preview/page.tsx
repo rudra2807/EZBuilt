@@ -11,6 +11,7 @@ import { CopyButton } from "@/components/CopyButton";
 import { ErrorMessage } from "@/components/ErrorMessage";
 import { useCommonShortcuts } from "@/hooks/useKeyboardShortcut";
 import { exportTerraformPlan } from "@/utils/export";
+import { getErrorMessage } from "@/lib/errors";
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:8000";
 
@@ -35,6 +36,12 @@ interface PlanSummary {
     destroy: number;
 }
 
+interface AwsConnectionSummary {
+    id: string;
+    status: string;
+    aws_account_id?: string;
+}
+
 export default function PreviewPage() {
     const searchParams = useSearchParams();
     const router = useRouter();
@@ -48,7 +55,7 @@ export default function PreviewPage() {
     const [planError, setPlanError] = useState<string | null>(null);
 
     // AWS connections
-    const [awsConnections, setAwsConnections] = useState<any[]>([]);
+    const [awsConnections, setAwsConnections] = useState<AwsConnectionSummary[]>([]);
     const [selectedConnectionId, setSelectedConnectionId] = useState<string>("");
 
     // Terminal streaming
@@ -156,8 +163,8 @@ export default function PreviewPage() {
                         setSelectedFile(files[0]);
                     }
                 }
-            } catch (err: any) {
-                setPlanError(err.message || "Failed to load plan");
+            } catch (error: unknown) {
+                setPlanError(getErrorMessage(error, "Failed to load plan"));
             } finally {
                 setPlanLoading(false);
             }
@@ -181,7 +188,7 @@ export default function PreviewPage() {
                         const data = await response.json();
                         // API returns {connections: [...]}
                         const allConnections = Array.isArray(data) ? data : (data.connections || []);
-                        const connected = allConnections.filter((conn: any) => conn.status === "connected");
+                        const connected = (allConnections as AwsConnectionSummary[]).filter((conn) => conn.status === "connected");
                         setAwsConnections(connected);
 
                         // Auto-select first connection
@@ -200,9 +207,9 @@ export default function PreviewPage() {
                         setTerminalLines([{ text: `❌ ${errorMessage}`, type: 'error' }]);
                     }
                 }
-            } catch (err: any) {
+            } catch (error: unknown) {
                 if (!cancelled) {
-                    const errorMessage = err.message || "Failed to load AWS connections";
+                    const errorMessage = getErrorMessage(error, "Failed to load AWS connections");
                     setTerminalLines([{ text: `❌ ${errorMessage}`, type: 'error' }]);
                 }
             }
@@ -220,7 +227,7 @@ export default function PreviewPage() {
             setShouldStartStream(true);
             setTerminalLines([{ text: "🚀 Starting terraform plan preview...\n", type: 'info' }]);
         }
-    }, [selectedConnectionId]);
+    }, [isStreaming, planComplete, selectedConnectionId]);
 
     const handleDeploy = () => {
         if (!terraformId || !selectedConnectionId) return;

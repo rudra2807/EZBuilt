@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState, Suspense } from "react";
+import { useEffect, Suspense } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useAuth } from "@/app/(app)/context/AuthContext";
 
@@ -8,24 +8,14 @@ function AuthPageContent() {
     const router = useRouter();
     const searchParams = useSearchParams();
     const { user, loading } = useAuth();
-    const [error, setError] = useState<string | null>(null);
+    const error = searchParams.get("detail") || searchParams.get("error");
 
     // Redirect if already signed in
     useEffect(() => {
         if (!loading && user) {
-            console.log("user exists: " + user)
             router.replace("/connect-aws");
         }
     }, [loading, user, router]);
-
-    // Check for error in URL params
-    useEffect(() => {
-        const errorParam = searchParams.get("error");
-        const detailParam = searchParams.get("detail");
-        if (errorParam) {
-            setError(detailParam || errorParam);
-        }
-    }, [searchParams]);
 
     const handleAmazonLogin = () => {
         window.location.href = "/api/auth/login";

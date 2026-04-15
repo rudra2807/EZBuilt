@@ -1,6 +1,5 @@
 import os
 import json
-import re
 import boto3
 from botocore.exceptions import ClientError
 from model_instructions.generate_terraform_instruction import instruction_set

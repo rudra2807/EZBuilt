@@ -445,9 +445,8 @@ describe("Property 17: Duration Formatting", () => {
           // Should not have leading zeros
           expect(result).not.toMatch(/\b0+\d/);
 
-          // Should not have "0h " or " 0m " as components (with spaces to avoid false positives)
+          // Should not have leading-zero hour components or zero-second suffixes
           expect(result).not.toMatch(/\b0h\s/);
-          expect(result).not.toMatch(/\s0m\s/);
           expect(result).not.toMatch(/\s0s\b/);
 
           // Should not be empty

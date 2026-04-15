@@ -1,11 +1,12 @@
 "use client";
 
-import { useEffect, useState, useMemo } from 'react';
+import { useCallback, useEffect, useState, useMemo } from 'react';
 import { useRouter } from 'next/navigation';
 import { useAuth } from '../context/AuthContext';
 import { TerraformPlanWithDeployments } from '@/types/deployment';
 import { PlanCard } from '@/components/PlanCard';
 import { DeploymentList } from '@/components/DeploymentList';
+import { getErrorMessage } from '@/lib/errors';
 import { normalizeTimestamp } from '@/lib/timeUtils';
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL || 'http://localhost:8000';
@@ -40,11 +41,7 @@ export default function HistoryPage() {
         if (!authLoading && !user) router.push('/auth');
     }, [authLoading, user, router]);
 
-    useEffect(() => {
-        if (user?.sub) fetchHistory();
-    }, [user?.sub]);
-
-    const fetchHistory = async () => {
+    const fetchHistory = useCallback(async () => {
         if (!user?.sub) return;
         setLoading(true);
         setError(null);
@@ -55,12 +52,18 @@ export default function HistoryPage() {
             if (!response.ok) throw new Error('Failed to load deployment history');
             const data = await response.json();
             setPlans(data.plans || []);
-        } catch (err: any) {
-            setError(err.message || 'Failed to load deployment history. Please check your connection.');
+        } catch (error: unknown) {
+            setError(getErrorMessage(error, 'Failed to load deployment history. Please check your connection.'));
         } finally {
             setLoading(false);
         }
-    };
+    }, [router, user?.sub]);
+
+    useEffect(() => {
+        if (user?.sub) {
+            void fetchHistory();
+        }
+    }, [fetchHistory, user?.sub]);
 
     const filteredAndSortedPlans = useMemo(() => {
         let filtered = plans;
@@ -84,7 +87,11 @@ export default function HistoryPage() {
     const togglePlan = (planId: string) => {
         setExpandedPlanIds(prev => {
             const next = new Set(prev);
-            next.has(planId) ? next.delete(planId) : next.add(planId);
+            if (next.has(planId)) {
+                next.delete(planId);
+            } else {
+                next.add(planId);
+            }
             return next;
         });
     };

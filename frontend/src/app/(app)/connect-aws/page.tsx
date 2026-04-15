@@ -4,11 +4,17 @@ import React, { useState, useEffect } from "react";
 // Removed Firestore imports - using backend API instead
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/app/(app)/context/AuthContext";
+import { getErrorMessage } from "@/lib/errors";
 
 const API_BASE_URL =
     process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:8000";
 
 type WizardPhase = "idle" | "linkRequested" | "waitingStack" | "connected";
+
+interface AwsConnectionSummary {
+    id: string;
+    status: string;
+}
 
 export default function ConnectAwsPage() {
     const [phase, setPhase] = useState<WizardPhase>("idle");
@@ -51,7 +57,7 @@ export default function ConnectAwsPage() {
                 if (response.ok) {
                     const data = await response.json();
                     const activeConnections = data.connections?.filter(
-                        (conn: any) => conn.status === 'connected'
+                        (conn: AwsConnectionSummary) => conn.status === 'connected'
                     );
 
                     if (activeConnections && activeConnections.length > 0) {
@@ -64,7 +70,7 @@ export default function ConnectAwsPage() {
                     // If check fails, still allow user to try the wizard
                     setCheckingExistingConnection(false);
                 }
-            } catch (err) {
+            } catch {
                 // If check fails, still allow user to try the wizard
                 setCheckingExistingConnection(false);
             }
@@ -102,8 +108,8 @@ export default function ConnectAwsPage() {
             setExternalId(data.external_id);
             setCfnLink(data.cfn_link);
             setPhase("linkRequested");
-        } catch (err: any) {
-            setGenerateError(err.message || "Something went wrong");
+        } catch (error: unknown) {
+            setGenerateError(getErrorMessage(error, "Something went wrong"));
             setPhase("idle");
         } finally {
             setLoading(false);
@@ -148,8 +154,8 @@ export default function ConnectAwsPage() {
             setSuccessMsg(data.message || "AWS account connected successfully.");
             setPhase("connected");
             router.push("/generate");
-        } catch (err: any) {
-            setConnectError(err.message || "Something went wrong");
+        } catch (error: unknown) {
+            setConnectError(getErrorMessage(error, "Something went wrong"));
         } finally {
             setLoading(false);
         }

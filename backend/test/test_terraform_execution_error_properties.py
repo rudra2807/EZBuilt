@@ -68,7 +68,7 @@ def terraform_command_failure(draw):
 
 @pytest.mark.asyncio
 @given(failure=terraform_command_failure())
-@settings(max_examples=100)
+@settings(max_examples=100, database=None)
 async def test_property_terraform_command_failure_apply(failure):
     """
     Property 14: Error Status on Terraform Command Failure (Apply)
@@ -84,8 +84,6 @@ async def test_property_terraform_command_failure_apply(failure):
     s3_prefix = f"user_{uuid.uuid4()}/plan_{uuid.uuid4()}/v1/"
     role_arn = f"arn:aws:iam::{uuid.uuid4().hex[:12]}:role/TestRole"
     external_id = f"external-{uuid.uuid4()}"
-    tmp_dir = f"/tmp/{deployment_id}"
-    
     # Create mock database session and repository
     mock_db = AsyncMock()
     mock_repo = AsyncMock()
@@ -93,7 +91,9 @@ async def test_property_terraform_command_failure_apply(failure):
     with patch('src.services.deployment_service.DeploymentRepository') as MockRepo, \
          patch('src.services.deployment_service.download_prefix_to_tmp') as mock_download, \
          patch('src.services.deployment_service.assume_role') as mock_assume, \
-         patch('src.services.deployment_service.subprocess.run') as mock_subprocess, \
+         patch('src.services.deployment_service.terraform_executor.execute_terraform_init') as mock_init, \
+         patch('src.services.deployment_service.terraform_executor.execute_terraform_plan') as mock_plan, \
+         patch('src.services.deployment_service.terraform_executor.execute_terraform_apply') as mock_apply, \
          patch.dict(os.environ, {'TERRAFORM_SOURCE_BUCKET': 'test-bucket'}):
         
         MockRepo.return_value = mock_repo
@@ -108,30 +108,16 @@ async def test_property_terraform_command_failure_apply(failure):
             'SessionToken': 'test-session-token'
         }
         
-        # Create temp directory
-        os.makedirs(tmp_dir, exist_ok=True)
-        
         # Configure mock based on which command fails
         if command_name == 'init':
-            # Init fails immediately
-            mock_subprocess.return_value = MagicMock(
-                returncode=1,
-                stdout='',
-                stderr=error_message
-            )
+            mock_init.return_value = {'success': False, 'output': error_message}
         elif command_name == 'plan':
-            # Init succeeds, plan fails
-            mock_subprocess.side_effect = [
-                MagicMock(returncode=0, stdout='Init success', stderr=''),  # init
-                MagicMock(returncode=1, stdout='', stderr=error_message)    # plan
-            ]
+            mock_init.return_value = {'success': True, 'output': 'Init success'}
+            mock_plan.return_value = {'success': False, 'output': error_message}
         elif command_name == 'apply':
-            # Init and plan succeed, apply fails
-            mock_subprocess.side_effect = [
-                MagicMock(returncode=0, stdout='Init success', stderr=''),  # init
-                MagicMock(returncode=0, stdout='Plan success', stderr=''),  # plan
-                MagicMock(returncode=1, stdout='', stderr=error_message)    # apply
-            ]
+            mock_init.return_value = {'success': True, 'output': 'Init success'}
+            mock_plan.return_value = {'success': True, 'output': 'Plan success'}
+            mock_apply.return_value = {'success': False, 'output': error_message}
         
         # Execute the deployment
         await execute_terraform_apply(
@@ -164,15 +150,9 @@ async def test_property_terraform_command_failure_apply(failure):
         # Property 4: Error message should not contain ANSI codes
         assert '\x1B' not in stored_error, "Error message should not contain ANSI escape codes"
         
-        # Cleanup
-        if os.path.exists(tmp_dir):
-            import shutil
-            shutil.rmtree(tmp_dir)
-
-
 @pytest.mark.asyncio
 @given(error_message=st.text(min_size=1, max_size=200))
-@settings(max_examples=100)
+@settings(max_examples=100, database=None)
 async def test_property_terraform_destroy_failure(error_message):
     """
     Property 14: Error Status on Terraform Command Failure (Destroy)
@@ -184,17 +164,25 @@ async def test_property_terraform_destroy_failure(error_message):
     deployment_id = uuid.uuid4()
     role_arn = f"arn:aws:iam::{uuid.uuid4().hex[:12]}:role/TestRole"
     external_id = f"external-{uuid.uuid4()}"
-    tmp_dir = f"/tmp/{deployment_id}"
-    
     # Create mock database session and repository
     mock_db = AsyncMock()
     mock_repo = AsyncMock()
     
     with patch('src.services.deployment_service.DeploymentRepository') as MockRepo, \
+         patch('src.services.deployment_service.download_prefix_to_tmp') as mock_download, \
          patch('src.services.deployment_service.assume_role') as mock_assume, \
-         patch('src.services.deployment_service.subprocess.run') as mock_subprocess:
+         patch('src.services.deployment_service.terraform_executor.execute_terraform_init') as mock_init, \
+         patch('src.services.deployment_service.terraform_executor.execute_terraform_destroy') as mock_destroy, \
+         patch.dict(os.environ, {'TERRAFORM_SOURCE_BUCKET': 'test-bucket'}):
         
         MockRepo.return_value = mock_repo
+        mock_deployment = MagicMock(terraform_plan_id=uuid.uuid4())
+        mock_plan_record = MagicMock(s3_prefix="user123/plan456/v1/")
+        mock_db.execute = AsyncMock(side_effect=[
+            MagicMock(scalar_one_or_none=MagicMock(return_value=mock_deployment)),
+            MagicMock(scalar_one_or_none=MagicMock(return_value=mock_plan_record)),
+        ])
+        mock_download.return_value = ['main.tf']
         
         # Setup successful role assumption
         mock_assume.return_value = {
@@ -202,16 +190,8 @@ async def test_property_terraform_destroy_failure(error_message):
             'SecretAccessKey': 'test-secret-key',
             'SessionToken': 'test-session-token'
         }
-        
-        # Create temp directory
-        os.makedirs(tmp_dir, exist_ok=True)
-        
-        # Simulate terraform destroy failure
-        mock_subprocess.return_value = MagicMock(
-            returncode=1,
-            stdout='',
-            stderr=error_message
-        )
+        mock_init.return_value = {'success': True, 'output': 'Init success'}
+        mock_destroy.return_value = {'success': False, 'output': error_message}
         
         # Execute the destroy
         await execute_terraform_destroy(
@@ -236,12 +216,6 @@ async def test_property_terraform_destroy_failure(error_message):
         assert 'Destroy failed' in stored_error, \
             "Error message should indicate destroy failure"
         
-        # Cleanup
-        if os.path.exists(tmp_dir):
-            import shutil
-            shutil.rmtree(tmp_dir)
-
-
 # ============================================================================
 # Property 15: Error Status on Unexpected Exceptions
 # ============================================================================
@@ -289,7 +263,7 @@ def exception_scenario(draw):
 
 @pytest.mark.asyncio
 @given(scenario=exception_scenario())
-@settings(max_examples=100)
+@settings(max_examples=100, database=None)
 async def test_property_unexpected_exception_apply(scenario):
     """
     Property 15: Error Status on Unexpected Exceptions (Apply)
@@ -305,8 +279,6 @@ async def test_property_unexpected_exception_apply(scenario):
     s3_prefix = f"user_{uuid.uuid4()}/plan_{uuid.uuid4()}/v1/"
     role_arn = f"arn:aws:iam::{uuid.uuid4().hex[:12]}:role/TestRole"
     external_id = f"external-{uuid.uuid4()}"
-    tmp_dir = f"/tmp/{deployment_id}"
-    
     # Create mock database session and repository
     mock_db = AsyncMock()
     mock_repo = AsyncMock()
@@ -314,7 +286,9 @@ async def test_property_unexpected_exception_apply(scenario):
     with patch('src.services.deployment_service.DeploymentRepository') as MockRepo, \
          patch('src.services.deployment_service.download_prefix_to_tmp') as mock_download, \
          patch('src.services.deployment_service.assume_role') as mock_assume, \
-         patch('src.services.deployment_service.subprocess.run') as mock_subprocess, \
+         patch('src.services.deployment_service.terraform_executor.execute_terraform_init') as mock_init, \
+         patch('src.services.deployment_service.terraform_executor.execute_terraform_plan') as mock_plan, \
+         patch('src.services.deployment_service.terraform_executor.execute_terraform_apply') as mock_apply, \
          patch.dict(os.environ, {'TERRAFORM_SOURCE_BUCKET': 'test-bucket'}):
         
         MockRepo.return_value = mock_repo
@@ -332,9 +306,7 @@ async def test_property_unexpected_exception_apply(scenario):
                 'SecretAccessKey': 'test-secret',
                 'SessionToken': 'test-token'
             }
-            # Create temp directory for subprocess scenario
-            os.makedirs(tmp_dir, exist_ok=True)
-            mock_subprocess.side_effect = exception_type(exception_message)
+            mock_init.side_effect = exception_type(exception_message)
         
         # Execute the deployment
         await execute_terraform_apply(
@@ -366,15 +338,9 @@ async def test_property_unexpected_exception_apply(scenario):
         assert exception_message in stored_error, \
             f"Error message should contain original exception message: {exception_message}"
         
-        # Cleanup
-        if os.path.exists(tmp_dir):
-            import shutil
-            shutil.rmtree(tmp_dir)
-
-
 @pytest.mark.asyncio
 @given(scenario=exception_scenario())
-@settings(max_examples=100)
+@settings(max_examples=100, database=None)
 async def test_property_unexpected_exception_destroy(scenario):
     """
     Property 15: Error Status on Unexpected Exceptions (Destroy)
@@ -388,31 +354,39 @@ async def test_property_unexpected_exception_destroy(scenario):
     deployment_id = uuid.uuid4()
     role_arn = f"arn:aws:iam::{uuid.uuid4().hex[:12]}:role/TestRole"
     external_id = f"external-{uuid.uuid4()}"
-    tmp_dir = f"/tmp/{deployment_id}"
-    
     # Create mock database session and repository
     mock_db = AsyncMock()
     mock_repo = AsyncMock()
     
     with patch('src.services.deployment_service.DeploymentRepository') as MockRepo, \
+         patch('src.services.deployment_service.download_prefix_to_tmp') as mock_download, \
          patch('src.services.deployment_service.assume_role') as mock_assume, \
-         patch('src.services.deployment_service.subprocess.run') as mock_subprocess:
+         patch('src.services.deployment_service.terraform_executor.execute_terraform_init') as mock_init, \
+         patch('src.services.deployment_service.terraform_executor.execute_terraform_destroy') as mock_destroy, \
+         patch.dict(os.environ, {'TERRAFORM_SOURCE_BUCKET': 'test-bucket'}):
         
         MockRepo.return_value = mock_repo
+        mock_deployment = MagicMock(terraform_plan_id=uuid.uuid4())
+        mock_plan_record = MagicMock(s3_prefix="user123/plan456/v1/")
+        mock_db.execute = AsyncMock(side_effect=[
+            MagicMock(scalar_one_or_none=MagicMock(return_value=mock_deployment)),
+            MagicMock(scalar_one_or_none=MagicMock(return_value=mock_plan_record)),
+        ])
         
         # Configure mock to raise exception at specified failure point
-        if failure_point in ['s3_download', 'role_assumption']:
-            # For destroy, both s3_download and role_assumption map to role_assumption
+        if failure_point == 's3_download':
+            mock_download.side_effect = exception_type(exception_message)
+        elif failure_point == 'role_assumption':
+            mock_download.return_value = ['main.tf']
             mock_assume.side_effect = exception_type(exception_message)
         elif failure_point == 'subprocess':
+            mock_download.return_value = ['main.tf']
             mock_assume.return_value = {
                 'AccessKeyId': 'test-key',
                 'SecretAccessKey': 'test-secret',
                 'SessionToken': 'test-token'
             }
-            # Create temp directory for subprocess scenario
-            os.makedirs(tmp_dir, exist_ok=True)
-            mock_subprocess.side_effect = exception_type(exception_message)
+            mock_init.side_effect = exception_type(exception_message)
         
         # Execute the destroy
         await execute_terraform_destroy(
@@ -442,7 +416,3 @@ async def test_property_unexpected_exception_destroy(scenario):
         assert exception_message in stored_error, \
             f"Error message should contain original exception message: {exception_message}"
         
-        # Cleanup
-        if os.path.exists(tmp_dir):
-            import shutil
-            shutil.rmtree(tmp_dir)

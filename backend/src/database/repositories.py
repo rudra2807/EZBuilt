@@ -1,5 +1,5 @@
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, update
+from sqlalchemy import String, cast, select, update
 from sqlalchemy.orm import selectinload
 from typing import Optional, List
 from datetime import datetime, timezone
@@ -198,22 +198,6 @@ class TerraformPlanRepository:
             .order_by(TerraformPlan.created_at.desc())
         )
         plans = result.scalars().all()
-        
-        # Sort deployments within each plan by created_at DESC
-        for plan in plans:
-            plan.deployments.sort(key=lambda d: d.created_at, reverse=True)
-        
-        return plans
-
-    async def get_user_plans_with_deployments(self, user_id: str) -> List[TerraformPlan]:
-        """Get all plans for a user with eager-loaded deployments"""
-        result = await self.session.execute(
-            select(TerraformPlan)
-            .options(selectinload(TerraformPlan.deployments))
-            .where(TerraformPlan.user_id == user_id)
-            .order_by(TerraformPlan.created_at.desc())
-        )
-        plans = result.scalars().all()
 
         # Sort deployments within each plan by created_at DESC
         for plan in plans:
@@ -236,6 +220,7 @@ class DeploymentRepository:
         aws_connection_id: uuid.UUID
     ) -> 'Deployment':
         """Create a new deployment record with status STARTED"""
+        from sqlalchemy import String, cast
         from .models import Deployment, DeploymentStatus
         
         deployment = Deployment(
@@ -336,9 +321,9 @@ class DeploymentRepository:
             select(Deployment)
             .where(Deployment.terraform_plan_id == terraform_plan_id)
             .where(Deployment.user_id == user_id)
-            .where(Deployment.status.in_([
-                DeploymentStatus.RUNNING,
-                DeploymentStatus.ROLLING_BACK
+            .where(cast(Deployment.status, String).in_([
+                DeploymentStatus.RUNNING.value,
+                DeploymentStatus.ROLLING_BACK.value,
             ]))
         )
         return result.scalars().all()

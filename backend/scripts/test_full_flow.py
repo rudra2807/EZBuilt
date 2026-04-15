@@ -6,6 +6,7 @@ Run: python scripts/test_full_flow.py
 import asyncio
 import httpx
 import sys
+import pytest
 
 async def test_flow():
     base_url = "http://localhost:8000"
@@ -25,7 +26,7 @@ async def test_flow():
             except httpx.ConnectError:
                 print("   ❌ Cannot connect to backend. Is it running?")
                 print("      Start with: cd backend && python main.py")
-                sys.exit(1)
+                pytest.skip("Backend server is not running for manual full-flow verification")
             
             # Test 2: Create User
             print("\n2️⃣  Creating test user...")

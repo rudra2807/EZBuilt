@@ -84,6 +84,7 @@ async def test_deploy_terraform_plan_not_found():
             non_existent_plan_id = uuid.uuid4()
             
             request = DeployRequest(
+                user_id=user_id,
                 terraform_plan_id=non_existent_plan_id,
                 aws_connection_id=aws_conn.id
             )
@@ -95,7 +96,6 @@ async def test_deploy_terraform_plan_not_found():
                 await deploy(
                     request=request,
                     background_tasks=background_tasks,
-                    user_id=user_id,
                     db=db_session
                 )
             
@@ -146,6 +146,7 @@ async def test_deploy_aws_connection_not_found():
             non_existent_aws_id = uuid.uuid4()
             
             request = DeployRequest(
+                user_id=user_id,
                 terraform_plan_id=plan.id,
                 aws_connection_id=non_existent_aws_id
             )
@@ -157,7 +158,6 @@ async def test_deploy_aws_connection_not_found():
                 await deploy(
                     request=request,
                     background_tasks=background_tasks,
-                    user_id=user_id,
                     db=db_session
                 )
             
@@ -221,6 +221,7 @@ async def test_deploy_aws_connection_not_connected():
             await db_session.refresh(plan)
             
             request = DeployRequest(
+                user_id=user_id,
                 terraform_plan_id=plan.id,
                 aws_connection_id=aws_conn.id
             )
@@ -232,7 +233,6 @@ async def test_deploy_aws_connection_not_connected():
                 await deploy(
                     request=request,
                     background_tasks=background_tasks,
-                    user_id=user_id,
                     db=db_session
                 )
             
@@ -275,7 +275,7 @@ async def test_destroy_deployment_not_found():
             # Use non-existent deployment_id
             non_existent_deployment_id = uuid.uuid4()
             
-            request = DestroyRequest(deployment_id=non_existent_deployment_id)
+            request = DestroyRequest(user_id=user_id, deployment_id=non_existent_deployment_id)
             background_tasks = MagicMock()
             
             # Should raise 404 error
@@ -283,7 +283,6 @@ async def test_destroy_deployment_not_found():
                 await destroy(
                     request=request,
                     background_tasks=background_tasks,
-                    user_id=user_id,
                     db=db_session
                 )
             
@@ -357,7 +356,7 @@ async def test_destroy_deployment_invalid_status():
             await db_session.commit()
             await db_session.refresh(deployment)
             
-            request = DestroyRequest(deployment_id=deployment.id)
+            request = DestroyRequest(user_id=user_id, deployment_id=deployment.id)
             background_tasks = MagicMock()
             
             # Should raise 400 error
@@ -365,13 +364,12 @@ async def test_destroy_deployment_invalid_status():
                 await destroy(
                     request=request,
                     background_tasks=background_tasks,
-                    user_id=user_id,
                     db=db_session
                 )
-            
-            assert exc_info.value.status_code == 400
+
+            assert exc_info.value.status_code == 409
             assert "cannot destroy" in exc_info.value.detail.lower()
-            assert "must be success" in exc_info.value.detail.lower()
+            assert "must be success or destroy_failed" in exc_info.value.detail.lower()
             assert "failed" in exc_info.value.detail.lower()
         
         finally:
@@ -449,7 +447,7 @@ async def test_destroy_deployment_unauthorized():
             await db_session.commit()
             await db_session.refresh(deployment)
             
-            request = DestroyRequest(deployment_id=deployment.id)
+            request = DestroyRequest(user_id=other_user_id, deployment_id=deployment.id)
             background_tasks = MagicMock()
             
             # Other user tries to destroy owner's deployment - should raise 403
@@ -457,12 +455,11 @@ async def test_destroy_deployment_unauthorized():
                 await destroy(
                     request=request,
                     background_tasks=background_tasks,
-                    user_id=other_user_id,  # Different user
                     db=db_session
                 )
-            
+
             assert exc_info.value.status_code == 403
-            assert "does not belong to user" in exc_info.value.detail.lower()
+            assert "not found or does not belong to user" in exc_info.value.detail.lower()
         
         finally:
             await db_session.rollback()

@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 
-export async function GET(req: NextRequest) {
+export async function GET(_req: NextRequest) {
   const domain = process.env.COGNITO_DOMAIN!;
   const clientId = process.env.COGNITO_CLIENT_ID!;
   const logoutRedirect = process.env.COGNITO_LOGOUT_REDIRECT_URI!;

@@ -8,7 +8,7 @@
  * - Custom styling
  */
 
-import { render, screen } from '@testing-library/react';
+import { render } from '@testing-library/react';
 import { SkeletonLoader } from '../SkeletonLoader';
 
 describe('SkeletonLoader', () => {
@@ -319,7 +319,9 @@ describe('SkeletonLoader', () => {
         });
 
         it('should return null for invalid variant', () => {
-            const { container } = render(<SkeletonLoader variant={'invalid' as any} />);
+            const { container } = render(
+                <SkeletonLoader variant={'invalid' as unknown as 'text' | 'card' | 'terminal' | 'code'} />
+            );
 
             expect(container.firstChild).toBeNull();
         });

@@ -37,7 +37,7 @@ describe("errorParser", () => {
 
       it("should detect generic init errors", () => {
         const output = "Error: terraform init failed for unknown reason.";
-        const result = parseTerraformError(output);
+        const result = parseTerraformError(output, "init");
 
         expect(result.type).toBe("init");
         expect(result.message).toBe("Initialization failed");
@@ -105,7 +105,7 @@ describe("errorParser", () => {
         const result = parseTerraformError(output);
 
         expect(result.type).toBe("plan");
-        expect(result.message).toContain("Duplicate resource");
+        expect(result.message).toBe("Resource conflict detected");
       });
     });
 
@@ -217,7 +217,7 @@ describe("errorParser", () => {
 
         expect(result.type).toBe("connection");
         expect(result.message).toBe("Connection error");
-        expect(result.tip).toContain("internet connection");
+        expect(result.tip).toContain("network connection");
       });
 
       it("should detect network errors", () => {
@@ -255,12 +255,12 @@ describe("errorParser", () => {
   describe("getErrorBadgeColor", () => {
     it("should return correct color for init errors", () => {
       const color = getErrorBadgeColor("init");
-      expect(color).toContain("purple");
+      expect(color).toContain("red");
     });
 
     it("should return correct color for plan errors", () => {
       const color = getErrorBadgeColor("plan");
-      expect(color).toContain("blue");
+      expect(color).toContain("orange");
     });
 
     it("should return correct color for apply errors", () => {
@@ -280,7 +280,7 @@ describe("errorParser", () => {
 
     it("should return correct color for timeout errors", () => {
       const color = getErrorBadgeColor("timeout");
-      expect(color).toContain("yellow");
+      expect(color).toContain("amber");
     });
 
     it("should return correct color for unknown errors", () => {
@@ -292,22 +292,22 @@ describe("errorParser", () => {
   describe("getErrorBadgeLabel", () => {
     it("should return correct label for init errors", () => {
       const label = getErrorBadgeLabel("init");
-      expect(label).toBe("Init Failed");
+      expect(label).toBe("Initialization Error");
     });
 
     it("should return correct label for plan errors", () => {
       const label = getErrorBadgeLabel("plan");
-      expect(label).toBe("Plan Failed");
+      expect(label).toBe("Plan Error");
     });
 
     it("should return correct label for apply errors", () => {
       const label = getErrorBadgeLabel("apply");
-      expect(label).toBe("Apply Failed");
+      expect(label).toBe("Apply Error");
     });
 
     it("should return correct label for destroy errors", () => {
       const label = getErrorBadgeLabel("destroy");
-      expect(label).toBe("Destroy Failed");
+      expect(label).toBe("Destroy Error");
     });
 
     it("should return correct label for connection errors", () => {
@@ -317,12 +317,12 @@ describe("errorParser", () => {
 
     it("should return correct label for timeout errors", () => {
       const label = getErrorBadgeLabel("timeout");
-      expect(label).toBe("Timeout");
+      expect(label).toBe("Timeout Error");
     });
 
     it("should return correct label for unknown errors", () => {
       const label = getErrorBadgeLabel("unknown");
-      expect(label).toBe("Error");
+      expect(label).toBe("Unknown Error");
     });
   });
 });

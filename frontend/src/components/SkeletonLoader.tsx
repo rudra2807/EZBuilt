@@ -11,6 +11,10 @@ interface SkeletonLoaderProps {
     className?: string;
 }
 
+const textWidths = ['96%', '82%', '74%', '88%', '79%', '91%'];
+const terminalWidths = ['78%', '64%', '86%', '59%', '72%', '68%', '90%', '55%'];
+const codeWidths = ['92%', '74%', '58%', '81%', '67%', '88%', '52%', '76%', '61%', '84%'];
+
 export function SkeletonLoader({
     variant = 'text',
     lines = 3,
@@ -23,7 +27,7 @@ export function SkeletonLoader({
                     <div
                         key={i}
                         className="h-4 bg-slate-800/50 rounded animate-pulse"
-                        style={{ width: `${Math.random() * 30 + 70}%` }}
+                        style={{ width: textWidths[i % textWidths.length] }}
                     />
                 ))}
             </div>
@@ -52,7 +56,7 @@ export function SkeletonLoader({
                         <div
                             key={i}
                             className="h-3 bg-slate-800/30 rounded animate-pulse"
-                            style={{ width: `${Math.random() * 40 + 50}%` }}
+                            style={{ width: terminalWidths[i % terminalWidths.length] }}
                         />
                     ))}
                 </div>
@@ -68,7 +72,7 @@ export function SkeletonLoader({
                         key={i}
                         className="h-3 bg-slate-800/30 rounded animate-pulse"
                         style={{
-                            width: `${Math.random() * 50 + 40}%`,
+                            width: codeWidths[i % codeWidths.length],
                             marginLeft: `${(i % 3) * 16}px`
                         }}
                     />

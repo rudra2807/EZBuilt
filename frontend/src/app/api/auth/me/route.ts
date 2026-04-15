@@ -25,7 +25,7 @@ export async function GET(req: NextRequest) {
         name: payload.name || payload.email,
       },
     });
-  } catch (error) {
+  } catch {
     return NextResponse.json(
       { error: "Failed to decode token" },
       { status: 401 },

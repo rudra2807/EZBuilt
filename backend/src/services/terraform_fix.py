@@ -1,7 +1,6 @@
 """
 Service for automatically fixing Terraform validation errors using LLM.
 """
-import os
 import logging
 from typing import Dict, Optional
 from src.services.structure_requirements import _invoke_bedrock_stream, _parse_json_with_fallback

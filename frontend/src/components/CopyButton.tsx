@@ -45,7 +45,7 @@ export function CopyButton({
                     document.execCommand('copy');
                     setCopied(true);
                     setError(false);
-                } catch (err) {
+                } catch {
                     setError(true);
                 } finally {
                     document.body.removeChild(textArea);

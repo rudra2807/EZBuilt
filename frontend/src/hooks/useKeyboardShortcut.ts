@@ -37,7 +37,6 @@ export function useKeyboardShortcut(
       const ctrlMatch = ctrl
         ? event.ctrlKey || event.metaKey
         : !event.ctrlKey && !event.metaKey;
-      const metaMatch = meta ? event.metaKey : !event.metaKey;
       const shiftMatch = shift ? event.shiftKey : !event.shiftKey;
       const altMatch = alt ? event.altKey : !event.altKey;
       const keyMatch = event.key.toLowerCase() === key.toLowerCase();

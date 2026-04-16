@@ -6,13 +6,14 @@ in background tasks, with S3 file downloads, AWS role assumption, and status tra
 Also includes Terraform validation utilities.
 """
 
+import asyncio
 import os
 import logging
 import uuid
 import shutil
-from sqlalchemy.ext.asyncio import AsyncSession
 from src.database.models import DeploymentStatus
 from src.database.repositories import DeploymentRepository
+from src.database.connection import AsyncSessionLocal
 from src.services.s3_service import download_prefix_to_tmp, S3ServiceError
 from src.services.aws_conn import assume_role
 from src.services.deployment_lock import DeploymentLockManager
@@ -24,13 +25,42 @@ from src.utilities.text_utils import strip_ansi_codes
 logger = logging.getLogger(__name__)
 
 
+async def _update_deployment_status(
+    deployment_id: uuid.UUID,
+    status: DeploymentStatus,
+    output: str | None = None,
+    error_message: str | None = None,
+) -> None:
+    """Use a short-lived session for deployment status updates."""
+    async with AsyncSessionLocal() as db:
+        repo = DeploymentRepository(db)
+        await repo.update_status(
+            deployment_id,
+            status,
+            output=output,
+            error_message=error_message,
+        )
+
+
+def _upload_tfstate_to_s3(bucket: str, s3_prefix: str, tfstate_path: str) -> None:
+    """Upload terraform state to S3 from disk."""
+    with open(tfstate_path, 'r') as f:
+        tfstate_content = f.read()
+
+    from src.services.s3_service import upload_terraform_files
+    upload_terraform_files(
+        bucket=bucket,
+        prefix=s3_prefix,
+        files={"terraform.tfstate": tfstate_content}
+    )
+
+
 async def execute_terraform_apply(
     deployment_id: uuid.UUID,
     terraform_plan_id: uuid.UUID,
     s3_prefix: str,
     role_arn: str,
     external_id: str,
-    db: AsyncSession
 ):
     """
     Execute Terraform apply in background task.
@@ -53,17 +83,14 @@ async def execute_terraform_apply(
         s3_prefix: S3 prefix containing Terraform files
         role_arn: AWS IAM role ARN to assume
         external_id: External ID for role assumption
-        db: Database session
     """
-    repo = DeploymentRepository(db)
-    
     tmp_dir = get_terraform_temp_dir('deploy', str(deployment_id))
     bucket = os.environ.get("EZBUILT_TERRAFORM_SOURCE_BUCKET") or os.environ.get("TERRAFORM_SOURCE_BUCKET")
     
     if not bucket:
         error_msg = "EZBUILT_TERRAFORM_SOURCE_BUCKET environment variable not set"
         logger.error(error_msg, extra={"deployment_id": str(deployment_id)})
-        await repo.update_status(
+        await _update_deployment_status(
             deployment_id,
             DeploymentStatus.FAILED,
             error_message=error_msg
@@ -78,7 +105,7 @@ async def execute_terraform_apply(
             f"Cannot execute apply: deployment {deployment_id} already locked",
             extra={"deployment_id": str(deployment_id)}
         )
-        await repo.update_status(
+        await _update_deployment_status(
             deployment_id,
             DeploymentStatus.FAILED,
             error_message=error_msg
@@ -95,7 +122,7 @@ async def execute_terraform_apply(
         )
 
         # Update status to RUNNING
-        await repo.update_status(deployment_id, DeploymentStatus.RUNNING)
+        await _update_deployment_status(deployment_id, DeploymentStatus.RUNNING)
 
         # Download files from S3
         logger.info(
@@ -107,7 +134,12 @@ async def execute_terraform_apply(
             }
         )
         try:
-            downloaded_files = download_prefix_to_tmp(bucket, s3_prefix, tmp_dir)
+            downloaded_files = await asyncio.to_thread(
+                download_prefix_to_tmp,
+                bucket,
+                s3_prefix,
+                tmp_dir,
+            )
             logger.info(
                 f"Downloaded {len(downloaded_files)} files to {tmp_dir}",
                 extra={
@@ -121,7 +153,7 @@ async def execute_terraform_apply(
                 f"S3 download failed: {str(e)}",
                 extra={"deployment_id": str(deployment_id), "error": str(e)}
             )
-            await repo.update_status(
+            await _update_deployment_status(
                 deployment_id,
                 DeploymentStatus.FAILED,
                 error_message=f"S3 download failed: {str(e)}"
@@ -136,7 +168,7 @@ async def execute_terraform_apply(
                 "deployment_id": str(deployment_id)
             }
         )
-        creds = assume_role(role_arn, external_id)
+        creds = await asyncio.to_thread(assume_role, role_arn, external_id)
 
         # Set environment variables
         env = os.environ.copy()
@@ -148,11 +180,12 @@ async def execute_terraform_apply(
 
         # Terraform init - use centralized executor
         operation_id = str(deployment_id)
-        init_result = terraform_executor.execute_terraform_init(
+        init_result = await asyncio.to_thread(
+            terraform_executor.execute_terraform_init,
             working_dir=tmp_dir,
             env=env,
             operation_id=operation_id,
-            timeout=300
+            timeout=300,
         )
 
         if not init_result['success']:
@@ -161,7 +194,7 @@ async def execute_terraform_apply(
                 f"Terraform init failed: {error}",
                 extra={"deployment_id": str(deployment_id), "error": error}
             )
-            await repo.update_status(
+            await _update_deployment_status(
                 deployment_id,
                 DeploymentStatus.FAILED,
                 error_message=f"Init failed: {error}"
@@ -169,12 +202,13 @@ async def execute_terraform_apply(
             return
 
         # Terraform plan - use centralized executor
-        plan_result = terraform_executor.execute_terraform_plan(
+        plan_result = await asyncio.to_thread(
+            terraform_executor.execute_terraform_plan,
             working_dir=tmp_dir,
             env=env,
             operation_id=operation_id,
             timeout=300,
-            out_file='tfplan'
+            out_file='tfplan',
         )
 
         if not plan_result['success']:
@@ -183,7 +217,7 @@ async def execute_terraform_apply(
                 f"Terraform plan failed: {error}",
                 extra={"deployment_id": str(deployment_id), "error": error}
             )
-            await repo.update_status(
+            await _update_deployment_status(
                 deployment_id,
                 DeploymentStatus.FAILED,
                 error_message=f"Plan failed: {error}"
@@ -191,12 +225,13 @@ async def execute_terraform_apply(
             return
 
         # Terraform apply - use centralized executor
-        apply_result = terraform_executor.execute_terraform_apply(
+        apply_result = await asyncio.to_thread(
+            terraform_executor.execute_terraform_apply,
             working_dir=tmp_dir,
             env=env,
             operation_id=operation_id,
             timeout=600,
-            plan_file='tfplan'
+            plan_file='tfplan',
         )
 
         if apply_result['success']:
@@ -220,14 +255,11 @@ async def execute_terraform_apply(
                             "s3_prefix": s3_prefix
                         }
                     )
-                    with open(tfstate_path, 'r') as f:
-                        tfstate_content = f.read()
-                    
-                    from src.services.s3_service import upload_terraform_files
-                    upload_terraform_files(
+                    await asyncio.to_thread(
+                        _upload_tfstate_to_s3,
                         bucket=bucket,
-                        prefix=s3_prefix,
-                        files={"terraform.tfstate": tfstate_content}
+                        s3_prefix=s3_prefix,
+                        tfstate_path=tfstate_path,
                     )
                     logger.info(
                         f"Successfully uploaded terraform.tfstate",
@@ -244,7 +276,7 @@ async def execute_terraform_apply(
                     # Don't fail the deployment if state upload fails
                     # The deployment was successful, we just couldn't save the state
             
-            await repo.update_status(
+            await _update_deployment_status(
                 deployment_id,
                 DeploymentStatus.SUCCESS,
                 output=output
@@ -291,18 +323,19 @@ async def execute_terraform_apply(
                     extra={"deployment_id": str(deployment_id)}
                 )
                 
-                await repo.update_status(
+                await _update_deployment_status(
                     deployment_id,
                     DeploymentStatus.ROLLING_BACK,
                     error_message=f"Apply failed, rolling back: {error}"
                 )
                 
                 # Run terraform destroy to clean up partial resources
-                destroy_result_dict = terraform_executor.execute_terraform_destroy(
+                destroy_result_dict = await asyncio.to_thread(
+                    terraform_executor.execute_terraform_destroy,
                     working_dir=tmp_dir,
                     env=env,
                     operation_id=operation_id,
-                    timeout=600
+                    timeout=600,
                 )
                 
                 if destroy_result_dict['success']:
@@ -323,14 +356,11 @@ async def execute_terraform_apply(
                                     "s3_prefix": s3_prefix
                                 }
                             )
-                            with open(tfstate_path, 'r') as f:
-                                tfstate_content = f.read()
-                            
-                            from src.services.s3_service import upload_terraform_files
-                            upload_terraform_files(
+                            await asyncio.to_thread(
+                                _upload_tfstate_to_s3,
                                 bucket=bucket,
-                                prefix=s3_prefix,
-                                files={"terraform.tfstate": tfstate_content}
+                                s3_prefix=s3_prefix,
+                                tfstate_path=tfstate_path,
                             )
                             logger.info(
                                 f"Successfully uploaded clean terraform.tfstate after rollback",
@@ -346,7 +376,7 @@ async def execute_terraform_apply(
                             )
                             # Don't fail the rollback if state upload fails
                     
-                    await repo.update_status(
+                    await _update_deployment_status(
                         deployment_id,
                         DeploymentStatus.ROLLED_BACK,
                         error_message=f"Apply failed and resources were rolled back: {error}"
@@ -360,7 +390,7 @@ async def execute_terraform_apply(
                             "rollback_error": rollback_error
                         }
                     )
-                    await repo.update_status(
+                    await _update_deployment_status(
                         deployment_id,
                         DeploymentStatus.ROLLBACK_FAILED,
                         error_message=f"Apply failed: {error}\n\nRollback also failed: {rollback_error}\n\nWARNING: Partial resources may still exist in AWS!"
@@ -371,7 +401,7 @@ async def execute_terraform_apply(
                     f"No resources created, skipping rollback",
                     extra={"deployment_id": str(deployment_id)}
                 )
-                await repo.update_status(
+                await _update_deployment_status(
                     deployment_id,
                     DeploymentStatus.FAILED,
                     error_message=f"Apply failed: {error}"
@@ -383,7 +413,7 @@ async def execute_terraform_apply(
             extra={"deployment_id": str(deployment_id), "error": str(e)},
             exc_info=True
         )
-        await repo.update_status(
+        await _update_deployment_status(
             deployment_id,
             DeploymentStatus.FAILED,
             error_message=f"Unexpected error: {str(e)}"
@@ -400,7 +430,7 @@ async def execute_terraform_apply(
                 }
             )
             try:
-                shutil.rmtree(tmp_dir)
+                await asyncio.to_thread(shutil.rmtree, tmp_dir)
             except Exception as cleanup_error:
                 logger.error(
                     f"Failed to cleanup {tmp_dir}: {str(cleanup_error)}",
@@ -426,7 +456,7 @@ async def execute_terraform_destroy(
     deployment_id: uuid.UUID,
     role_arn: str,
     external_id: str,
-    db: AsyncSession
+    s3_prefix: str,
 ):
     """
     Execute Terraform destroy in background task.
@@ -447,10 +477,8 @@ async def execute_terraform_destroy(
         deployment_id: UUID of the deployment record
         role_arn: AWS IAM role ARN to assume
         external_id: External ID for role assumption
-        db: Database session
+        s3_prefix: S3 prefix containing Terraform files and state
     """
-    repo = DeploymentRepository(db)
-    
     tmp_dir = get_terraform_temp_dir('deploy', str(deployment_id))
     bucket = os.environ.get("EZBUILT_TERRAFORM_SOURCE_BUCKET") or os.environ.get("TERRAFORM_SOURCE_BUCKET")
     
@@ -462,7 +490,7 @@ async def execute_terraform_destroy(
             f"Cannot execute destroy: deployment {deployment_id} already locked",
             extra={"deployment_id": str(deployment_id)}
         )
-        await repo.update_status(
+        await _update_deployment_status(
             deployment_id,
             DeploymentStatus.DESTROY_FAILED,
             error_message=error_msg
@@ -476,42 +504,27 @@ async def execute_terraform_destroy(
         )
 
         # Update status to RUNNING
-        await repo.update_status(deployment_id, DeploymentStatus.RUNNING)
-        
-        # Get deployment to find terraform_plan_id
-        from sqlalchemy import select
-        from src.database.models import Deployment, TerraformPlan
-        result = await db.execute(
-            select(Deployment).where(Deployment.id == deployment_id)
-        )
-        deployment = result.scalar_one_or_none()
-        
-        if not deployment:
-            raise Exception("Deployment not found")
-        
-        # Get terraform plan to find s3_prefix
-        result = await db.execute(
-            select(TerraformPlan).where(TerraformPlan.id == deployment.terraform_plan_id)
-        )
-        plan = result.scalar_one_or_none()
-        
-        if not plan or not plan.s3_prefix:
-            raise Exception("Terraform plan or S3 prefix not found")
+        await _update_deployment_status(deployment_id, DeploymentStatus.RUNNING)
         
         if not bucket:
             raise Exception("EZBUILT_TERRAFORM_SOURCE_BUCKET environment variable not set")
         
         # Download files from S3
         logger.info(
-            f"Downloading files from s3://{bucket}/{plan.s3_prefix}",
+            f"Downloading files from s3://{bucket}/{s3_prefix}",
             extra={
                 "bucket": bucket,
-                "prefix": plan.s3_prefix,
+                "prefix": s3_prefix,
                 "deployment_id": str(deployment_id)
             }
         )
         try:
-            downloaded_files = download_prefix_to_tmp(bucket, plan.s3_prefix, tmp_dir)
+            downloaded_files = await asyncio.to_thread(
+                download_prefix_to_tmp,
+                bucket,
+                s3_prefix,
+                tmp_dir,
+            )
             logger.info(
                 f"Downloaded {len(downloaded_files)} files to {tmp_dir}",
                 extra={
@@ -525,7 +538,7 @@ async def execute_terraform_destroy(
                 f"S3 download failed: {str(e)}",
                 extra={"deployment_id": str(deployment_id), "error": str(e)}
             )
-            await repo.update_status(
+            await _update_deployment_status(
                 deployment_id,
                 DeploymentStatus.DESTROY_FAILED,
                 error_message=f"S3 download failed: {str(e)}"
@@ -540,7 +553,7 @@ async def execute_terraform_destroy(
                 "deployment_id": str(deployment_id)
             }
         )
-        creds = assume_role(role_arn, external_id)
+        creds = await asyncio.to_thread(assume_role, role_arn, external_id)
 
         # Set environment variables
         env = os.environ.copy()
@@ -552,11 +565,12 @@ async def execute_terraform_destroy(
         
         # Terraform init - use centralized executor
         operation_id = str(deployment_id)
-        init_result = terraform_executor.execute_terraform_init(
+        init_result = await asyncio.to_thread(
+            terraform_executor.execute_terraform_init,
             working_dir=tmp_dir,
             env=env,
             operation_id=operation_id,
-            timeout=300
+            timeout=300,
         )
 
         if not init_result['success']:
@@ -565,7 +579,7 @@ async def execute_terraform_destroy(
                 f"Terraform init failed: {error}",
                 extra={"deployment_id": str(deployment_id), "error": error}
             )
-            await repo.update_status(
+            await _update_deployment_status(
                 deployment_id,
                 DeploymentStatus.DESTROY_FAILED,
                 error_message=f"Init failed: {error}"
@@ -573,11 +587,12 @@ async def execute_terraform_destroy(
             return
 
         # Terraform destroy - use centralized executor
-        destroy_result = terraform_executor.execute_terraform_destroy(
+        destroy_result = await asyncio.to_thread(
+            terraform_executor.execute_terraform_destroy,
             working_dir=tmp_dir,
             env=env,
             operation_id=operation_id,
-            timeout=600
+            timeout=600,
         )
 
         if destroy_result['success']:
@@ -589,7 +604,7 @@ async def execute_terraform_destroy(
                     "status": "destroyed"
                 }
             )
-            await repo.update_status(
+            await _update_deployment_status(
                 deployment_id,
                 DeploymentStatus.DESTROYED,
                 output=output
@@ -600,7 +615,7 @@ async def execute_terraform_destroy(
                 f"Terraform destroy failed: {error}",
                 extra={"deployment_id": str(deployment_id), "error": error}
             )
-            await repo.update_status(
+            await _update_deployment_status(
                 deployment_id,
                 DeploymentStatus.DESTROY_FAILED,
                 error_message=f"Destroy failed: {error}"
@@ -612,7 +627,7 @@ async def execute_terraform_destroy(
             extra={"deployment_id": str(deployment_id), "error": str(e)},
             exc_info=True
         )
-        await repo.update_status(
+        await _update_deployment_status(
             deployment_id,
             DeploymentStatus.DESTROY_FAILED,
             error_message=f"Unexpected error: {str(e)}"
@@ -629,7 +644,7 @@ async def execute_terraform_destroy(
                 }
             )
             try:
-                shutil.rmtree(tmp_dir)
+                await asyncio.to_thread(shutil.rmtree, tmp_dir)
             except Exception as cleanup_error:
                 logger.error(
                     f"Failed to cleanup {tmp_dir}: {str(cleanup_error)}",

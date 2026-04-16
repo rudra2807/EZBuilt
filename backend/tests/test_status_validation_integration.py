@@ -752,24 +752,32 @@ class TestStatusTransitionValidation:
         """
         user_id = str(uuid.uuid4())
         deployment_id = uuid.uuid4()
+        plan_id = uuid.uuid4()
         conn_id = uuid.uuid4()
 
         deployment = _make_deployment(
             user_id=user_id,
             deployment_id=deployment_id,
+            plan_id=plan_id,
             conn_id=conn_id,
             status=status,
         )
+        plan = _make_plan(user_id=user_id, plan_id=plan_id)
         conn = _make_aws_conn(user_id=user_id, conn_id=conn_id)
 
         with (
             patch("src.apis.routes_deployment.DeploymentRepository") as MockDeployRepo,
+            patch("src.apis.routes_deployment.TerraformPlanRepository") as MockPlanRepo,
             patch("src.apis.routes_deployment.execute_terraform_destroy") as MockExecute,
         ):
             mock_deploy_repo = AsyncMock()
             mock_deploy_repo.get_by_id.return_value = deployment
             mock_deploy_repo.update_status = AsyncMock()
             MockDeployRepo.return_value = mock_deploy_repo
+
+            mock_plan_repo = AsyncMock()
+            mock_plan_repo.get_plan.return_value = plan
+            MockPlanRepo.return_value = mock_plan_repo
 
             # Mock database session
             mock_db = AsyncMock()

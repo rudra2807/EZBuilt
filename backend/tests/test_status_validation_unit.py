@@ -119,6 +119,30 @@ class TestValidateDeploymentStatus:
         assert is_valid is False
         assert "running" in error_message.lower()
 
+    def test_apply_stream_with_started_status_is_valid(self):
+        """Apply stream should be valid when deployment is STARTED"""
+        deployment = _make_deployment("user1", status=DeploymentStatus.STARTED)
+        is_valid, error_message = validate_deployment_status(deployment, "apply_stream")
+
+        assert is_valid is True
+        assert error_message is None
+
+    def test_apply_stream_with_running_status_is_valid(self):
+        """Apply stream should be valid when deployment is RUNNING"""
+        deployment = _make_deployment("user1", status=DeploymentStatus.RUNNING)
+        is_valid, error_message = validate_deployment_status(deployment, "apply_stream")
+
+        assert is_valid is True
+        assert error_message is None
+
+    def test_apply_stream_with_failed_status_is_invalid(self):
+        """Apply stream should be invalid when deployment is FAILED"""
+        deployment = _make_deployment("user1", status=DeploymentStatus.FAILED)
+        is_valid, error_message = validate_deployment_status(deployment, "apply_stream")
+
+        assert is_valid is False
+        assert "failed" in error_message.lower()
+
     def test_destroy_with_success_status_is_valid(self):
         """Destroy operation should be valid when deployment is SUCCESS"""
         deployment = _make_deployment("user1", status=DeploymentStatus.SUCCESS)
@@ -419,18 +443,22 @@ class TestDestroyEndpoint:
         """Destroy should succeed when deployment is SUCCESS"""
         user_id = str(uuid.uuid4())
         deployment_id = uuid.uuid4()
+        plan_id = uuid.uuid4()
         conn_id = uuid.uuid4()
 
         deployment = _make_deployment(
             user_id=user_id,
             deployment_id=deployment_id,
+            plan_id=plan_id,
             conn_id=conn_id,
             status=DeploymentStatus.SUCCESS,
         )
+        plan = _make_plan(user_id=user_id, plan_id=plan_id)
         conn = _make_aws_conn(user_id=user_id, conn_id=conn_id)
 
         with (
             patch("src.apis.routes_deployment.DeploymentRepository") as MockDeployRepo,
+            patch("src.apis.routes_deployment.TerraformPlanRepository") as MockPlanRepo,
             patch("src.apis.routes_deployment.execute_terraform_destroy") as MockExecute,
             patch("src.apis.routes_deployment.DeploymentLockManager") as MockLockManager,
         ):
@@ -438,6 +466,10 @@ class TestDestroyEndpoint:
             mock_deploy_repo.get_by_id.return_value = deployment
             mock_deploy_repo.update_status = AsyncMock()
             MockDeployRepo.return_value = mock_deploy_repo
+
+            mock_plan_repo = AsyncMock()
+            mock_plan_repo.get_plan.return_value = plan
+            MockPlanRepo.return_value = mock_plan_repo
             
             # Mock lock manager
             mock_lock_mgr = MagicMock()
@@ -535,8 +567,8 @@ class TestDeploymentStreamEndpoint:
         assert response.headers.get("content-type") == "text/event-stream; charset=utf-8"
 
     @patch.dict("os.environ", {"EZBUILT_TERRAFORM_SOURCE_BUCKET": "test-bucket"})
-    def test_stream_apply_with_failed_status_returns_409(self):
-        """Stream apply should return 409 when deployment is FAILED"""
+    def test_stream_apply_with_failed_status_returns_terminal_sse(self):
+        """Stream apply should return stored terminal SSE events when deployment is FAILED"""
         user_id = str(uuid.uuid4())
         deployment_id = uuid.uuid4()
         plan_id = uuid.uuid4()
@@ -581,9 +613,8 @@ class TestDeploymentStreamEndpoint:
                 },
             )
 
-        assert response.status_code == 409
-        body = response.json()
-        assert "failed" in body["detail"].lower()
+        assert response.status_code == 200
+        assert response.headers.get("content-type") == "text/event-stream; charset=utf-8"
 
     @patch.dict("os.environ", {"EZBUILT_TERRAFORM_SOURCE_BUCKET": "test-bucket"})
     def test_stream_destroy_with_started_status_succeeds(self):
@@ -648,8 +679,8 @@ class TestDeploymentStreamEndpoint:
         assert response.headers.get("content-type") == "text/event-stream; charset=utf-8"
 
     @patch.dict("os.environ", {"EZBUILT_TERRAFORM_SOURCE_BUCKET": "test-bucket"})
-    def test_stream_destroy_with_failed_status_returns_409(self):
-        """Stream destroy should return 409 when deployment is FAILED"""
+    def test_stream_destroy_with_failed_status_returns_terminal_sse(self):
+        """Stream destroy should return stored terminal SSE events when deployment is FAILED"""
         user_id = str(uuid.uuid4())
         deployment_id = uuid.uuid4()
         plan_id = uuid.uuid4()
@@ -694,9 +725,8 @@ class TestDeploymentStreamEndpoint:
                 },
             )
 
-        assert response.status_code == 409
-        body = response.json()
-        assert "failed" in body["detail"].lower()
+        assert response.status_code == 200
+        assert response.headers.get("content-type") == "text/event-stream; charset=utf-8"
 
 
 # ---------------------------------------------------------------------------

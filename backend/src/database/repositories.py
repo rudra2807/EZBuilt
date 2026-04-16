@@ -3,9 +3,18 @@ from sqlalchemy import String, cast, select, update
 from sqlalchemy.orm import selectinload
 from typing import Optional, List
 from datetime import datetime, timezone
+import inspect
 import uuid
 
 from .models import User, AWSIntegration, IntegrationStatus, TerraformPlan, Deployment, DeploymentStatus
+
+
+async def _scalar_one_or_none(result: object):
+    """Support sync SQLAlchemy results and AsyncMock-based tests."""
+    value = result.scalar_one_or_none()
+    if inspect.isawaitable(value):
+        return await value
+    return value
 
 class UserRepository:
     def __init__(self, session: AsyncSession):
@@ -23,13 +32,13 @@ class UserRepository:
         result = await self.session.execute(
             select(User).where(User.user_id == user_id)
         )
-        return result.scalar_one_or_none()
+        return await _scalar_one_or_none(result)
     
     async def get_by_email(self, email: str) -> Optional[User]:
         result = await self.session.execute(
             select(User).where(User.email == email)
         )
-        return result.scalar_one_or_none()
+        return await _scalar_one_or_none(result)
     
     async def update_last_login(self, user_id: str) -> None:
         await self.session.execute(
@@ -75,7 +84,7 @@ class AWSIntegrationRepository:
             .options(selectinload(AWSIntegration.user))
             .where(AWSIntegration.external_id == external_id)
         )
-        return result.scalar_one_or_none()
+        return await _scalar_one_or_none(result)
     
     async def get_by_user_id(self, user_id: str) -> List[AWSIntegration]:
         result = await self.session.execute(
@@ -118,7 +127,7 @@ class AWSIntegrationRepository:
             .order_by(AWSIntegration.verified_at.desc())
             .limit(1)
         )
-        return result.scalar_one_or_none()
+        return await _scalar_one_or_none(result)
 
 
 class TerraformPlanRepository:
@@ -178,7 +187,7 @@ class TerraformPlanRepository:
         result = await self.session.execute(
             select(TerraformPlan).where(TerraformPlan.id == plan_id)
         )
-        return result.scalar_one_or_none()
+        return await _scalar_one_or_none(result)
     
     async def get_user_plans(self, user_id: str) -> List[TerraformPlan]:
         """Get all plans for a user"""
@@ -243,7 +252,7 @@ class DeploymentRepository:
             .where(Deployment.id == deployment_id)
             .where(Deployment.user_id == user_id)
         )
-        return result.scalar_one_or_none()
+        return await _scalar_one_or_none(result)
     
     async def update_status(
         self,

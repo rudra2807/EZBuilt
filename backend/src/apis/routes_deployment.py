@@ -1,9 +1,11 @@
 """Deployment API endpoints."""
 
+import asyncio
+import inspect
 import os
 import logging
 
-from fastapi import APIRouter, HTTPException, Depends, BackgroundTasks
+from fastapi import APIRouter, HTTPException, Depends
 from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 from pydantic import BaseModel
@@ -32,13 +34,71 @@ router = APIRouter(prefix="/api", tags=["deployment"])
 # HELPER FUNCTIONS
 # ============================================
 
+def _launch_detached_execution(execution_result: object) -> asyncio.Task | asyncio.Future:
+    """Schedule coroutine results without assuming patched call sites stay awaitable."""
+    if isinstance(execution_result, asyncio.Task):
+        return execution_result
+    if inspect.isawaitable(execution_result):
+        return asyncio.create_task(execution_result)
+
+    loop = asyncio.get_running_loop()
+    future = loop.create_future()
+    future.set_result(execution_result)
+    return future
+
+
+async def _scalar_one_or_none(result: object) -> object:
+    """Support sync SQLAlchemy results and AsyncMock-based tests."""
+    value = result.scalar_one_or_none()
+    if inspect.isawaitable(value):
+        return await value
+    return value
+
+
+def launch_apply_task(
+    *,
+    deployment_id: uuid.UUID,
+    terraform_plan_id: uuid.UUID,
+    s3_prefix: str,
+    role_arn: str,
+    external_id: str,
+) -> asyncio.Task:
+    """Launch a detached apply task without capturing request-scoped state."""
+    return _launch_detached_execution(
+        execute_terraform_apply(
+            deployment_id=deployment_id,
+            terraform_plan_id=terraform_plan_id,
+            s3_prefix=s3_prefix,
+            role_arn=role_arn,
+            external_id=external_id,
+        )
+    )
+
+
+def launch_destroy_task(
+    *,
+    deployment_id: uuid.UUID,
+    role_arn: str,
+    external_id: str,
+    s3_prefix: str,
+) -> asyncio.Task:
+    """Launch a detached destroy task without capturing request-scoped state."""
+    return _launch_detached_execution(
+        execute_terraform_destroy(
+            deployment_id=deployment_id,
+            role_arn=role_arn,
+            external_id=external_id,
+            s3_prefix=s3_prefix,
+        )
+    )
+
 def validate_deployment_status(deployment: 'Deployment', operation: str) -> tuple[bool, str | None]:
     """
     Validate if a deployment status allows the requested operation.
     
     Args:
         deployment: Deployment object to validate
-        operation: Operation type ('deploy', 'destroy', 'apply', 'destroy_stream')
+        operation: Operation type ('deploy', 'destroy', 'apply', 'apply_stream', 'destroy_stream')
     
     Returns:
         Tuple of (is_valid, error_message):
@@ -48,8 +108,18 @@ def validate_deployment_status(deployment: 'Deployment', operation: str) -> tupl
     status = deployment.status
     
     if operation == 'apply':
-        # Apply stream can view any deployment (for viewing logs of completed/failed deployments)
-        # The actual execution will only start if status is STARTED
+        if status != DeploymentStatus.STARTED:
+            return False, (
+                f"Cannot apply deployment: current status is {status.value}, must be started"
+            )
+        return True, None
+
+    elif operation == 'apply_stream':
+        if status not in [DeploymentStatus.STARTED, DeploymentStatus.RUNNING]:
+            return False, (
+                f"Cannot stream apply deployment: current status is {status.value}, "
+                "must be started or running"
+            )
         return True, None
     
     elif operation == 'destroy':
@@ -59,8 +129,11 @@ def validate_deployment_status(deployment: 'Deployment', operation: str) -> tupl
         return True, None
     
     elif operation == 'destroy_stream':
-        # Destroy stream can view any deployment (for viewing logs)
-        # The actual execution will only start if status is STARTED or RUNNING
+        if status not in [DeploymentStatus.STARTED, DeploymentStatus.RUNNING]:
+            return False, (
+                f"Cannot stream destroy deployment: current status is {status.value}, "
+                "must be started or running"
+            )
         return True, None
     
     # Unknown operation
@@ -115,7 +188,6 @@ class PlanPreviewResponse(BaseModel):
 @router.post("/deploy", status_code=202)
 async def deploy(
     request: DeployRequest,
-    background_tasks: BackgroundTasks,
     db: AsyncSession = Depends(get_db)
 ) -> dict:
     """
@@ -133,7 +205,6 @@ async def deploy(
     
     Args:
         request: Deploy request with user_id, terraform_plan_id and aws_connection_id
-        background_tasks: FastAPI background tasks manager
         db: Database session (dependency)
     
     Returns:
@@ -174,7 +245,7 @@ async def deploy(
         result = await db.execute(
             select(AWSIntegration).where(AWSIntegration.id == request.aws_connection_id)
         )
-        aws_conn = result.scalar_one_or_none()
+        aws_conn = await _scalar_one_or_none(result)
     
     if not aws_conn:
         raise HTTPException(
@@ -227,15 +298,13 @@ async def deploy(
             detail="Another operation is already in progress for this deployment"
         )
     
-    # Enqueue background task
-    background_tasks.add_task(
-        execute_terraform_apply,
+    # Launch detached task with immutable inputs only.
+    launch_apply_task(
         deployment_id=deployment.id,
         terraform_plan_id=plan.id,
         s3_prefix=plan.s3_prefix,
         role_arn=aws_conn.role_arn,
         external_id=aws_conn.external_id,
-        db=db
     )
     
     return {
@@ -248,7 +317,6 @@ async def deploy(
 @router.post("/destroy", status_code=202)
 async def destroy(
     request: DestroyRequest,
-    background_tasks: BackgroundTasks,
     db: AsyncSession = Depends(get_db)
 ) -> dict:
     """
@@ -266,7 +334,6 @@ async def destroy(
     
     Args:
         request: Destroy request with user_id and deployment_id
-        background_tasks: FastAPI background tasks manager
         db: Database session (dependency)
     
     Returns:
@@ -291,7 +358,7 @@ async def destroy(
         result = await db.execute(
             select(Deployment).where(Deployment.id == request.deployment_id)
         )
-        exists = result.scalar_one_or_none()
+        exists = await _scalar_one_or_none(result)
         
         if exists:
             raise HTTPException(
@@ -322,6 +389,15 @@ async def destroy(
     
     # Update status to STARTED
     await deployment_repo.update_status(request.deployment_id, DeploymentStatus.STARTED)
+
+    # Get terraform plan and AWS connection details up front so the task is fully detached
+    plan_repo = TerraformPlanRepository(db)
+    plan = await plan_repo.get_plan(deployment.terraform_plan_id)
+    if not plan or not plan.s3_prefix:
+        raise HTTPException(
+            status_code=400,
+            detail="Terraform plan not found for this deployment"
+        )
     
     # Get AWS connection details
     from sqlalchemy import select
@@ -329,7 +405,7 @@ async def destroy(
     result = await db.execute(
         select(AWSIntegration).where(AWSIntegration.id == deployment.aws_connection_id)
     )
-    aws_conn = result.scalar_one_or_none()
+    aws_conn = await _scalar_one_or_none(result)
     
     if not aws_conn:
         raise HTTPException(
@@ -337,13 +413,12 @@ async def destroy(
             detail="AWS connection not found for this deployment"
         )
     
-    # Enqueue background task
-    background_tasks.add_task(
-        execute_terraform_destroy,
+    # Launch detached task with immutable inputs only.
+    launch_destroy_task(
         deployment_id=deployment.id,
         role_arn=aws_conn.role_arn,
         external_id=aws_conn.external_id,
-        db=db
+        s3_prefix=plan.s3_prefix,
     )
     
     return {
@@ -389,7 +464,7 @@ async def get_deployment_status(
         result = await db.execute(
             select(Deployment).where(Deployment.id == deployment_id)
         )
-        exists = result.scalar_one_or_none()
+        exists = await _scalar_one_or_none(result)
         
         if exists:
             raise HTTPException(
@@ -464,7 +539,7 @@ async def terraform_plan_preview(
         result = await db.execute(
             select(AWSIntegration).where(AWSIntegration.id == request.aws_connection_id)
         )
-        aws_conn = result.scalar_one_or_none()
+        aws_conn = await _scalar_one_or_none(result)
 
     if not aws_conn or aws_conn.user_id != user_id:
         raise HTTPException(
@@ -561,7 +636,7 @@ async def terraform_plan_stream(
         result = await db.execute(
             select(AWSIntegration).where(AWSIntegration.id == conn_uuid)
         )
-        aws_conn = result.scalar_one_or_none()
+        aws_conn = await _scalar_one_or_none(result)
     
     if not aws_conn or aws_conn.user_id != user_id:
         raise HTTPException(
@@ -679,29 +754,13 @@ async def deployment_stream(
     result = await db.execute(
         select(AWSIntegration).where(AWSIntegration.id == deployment.aws_connection_id)
     )
-    aws_conn = result.scalar_one_or_none()
+    aws_conn = await _scalar_one_or_none(result)
     
     if not aws_conn:
         raise HTTPException(
             status_code=404,
             detail="AWS connection not found for this deployment"
         )
-    
-    # Validate deployment status for the requested operation
-    if operation == 'apply':
-        is_valid, error_message = validate_deployment_status(deployment, 'apply')
-    else:  # operation == 'destroy'
-        is_valid, error_message = validate_deployment_status(deployment, 'destroy_stream')
-    
-    if not is_valid:
-        raise HTTPException(
-            status_code=409,
-            detail=error_message
-        )
-    
-    # Check if deployment is already locked (background task running)
-    lock_manager = DeploymentLockManager.get_instance()
-    is_locked = lock_manager.is_locked(deployment_uuid)
     
     # Define terminal states that should not trigger new execution
     terminal_states = [
@@ -746,32 +805,42 @@ async def deployment_stream(
                 "X-Accel-Buffering": "no",
             }
         )
+
+    # Validate deployment status for the requested operation after terminal-state handling.
+    if operation == 'apply':
+        is_valid, error_message = validate_deployment_status(deployment, 'apply_stream')
+    else:  # operation == 'destroy'
+        is_valid, error_message = validate_deployment_status(deployment, 'destroy_stream')
+
+    if not is_valid:
+        raise HTTPException(
+            status_code=409,
+            detail=error_message
+        )
+
+    # Check if deployment is already locked (background task running)
+    lock_manager = DeploymentLockManager.get_instance()
+    is_locked = lock_manager.is_locked(deployment_uuid)
     
     # Only trigger background task if deployment is in STARTED status and not locked
     if not is_locked and deployment.status == DeploymentStatus.STARTED:
         logger.info(f"No background task running for deployment {deployment_id}, triggering one")
         
         # Trigger background task based on operation using asyncio.create_task
-        import asyncio
         if operation == 'apply':
-            asyncio.create_task(
-                execute_terraform_apply(
-                    deployment_id=deployment.id,
-                    terraform_plan_id=plan.id,
-                    s3_prefix=plan.s3_prefix,
-                    role_arn=aws_conn.role_arn,
-                    external_id=aws_conn.external_id,
-                    db=db
-                )
+            launch_apply_task(
+                deployment_id=deployment.id,
+                terraform_plan_id=plan.id,
+                s3_prefix=plan.s3_prefix,
+                role_arn=aws_conn.role_arn,
+                external_id=aws_conn.external_id,
             )
         else:  # destroy
-            asyncio.create_task(
-                execute_terraform_destroy(
-                    deployment_id=deployment.id,
-                    role_arn=aws_conn.role_arn,
-                    external_id=aws_conn.external_id,
-                    db=db
-                )
+            launch_destroy_task(
+                deployment_id=deployment.id,
+                role_arn=aws_conn.role_arn,
+                external_id=aws_conn.external_id,
+                s3_prefix=plan.s3_prefix,
             )
         
         # Give the background task a moment to start

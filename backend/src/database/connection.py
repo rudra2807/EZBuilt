@@ -2,6 +2,7 @@ from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession, async_sess
 from sqlalchemy.orm import declarative_base
 import os
 
+
 # Database URL from environment
 DATABASE_URL = os.getenv(
     "DATABASE_URL",
@@ -10,15 +11,14 @@ DATABASE_URL = os.getenv(
 
 # Create async engine
 # SQLite doesn't support pool_size and max_overflow
+_sql_echo = os.getenv("SQL_ECHO", "false").lower() == "true"
+
 if DATABASE_URL.startswith("sqlite"):
-    engine = create_async_engine(
-        DATABASE_URL,
-        echo=True,  # Set to False in production
-    )
+    engine = create_async_engine(DATABASE_URL, echo=_sql_echo)
 else:
     engine = create_async_engine(
         DATABASE_URL,
-        echo=True,  # Set to False in production
+        echo=_sql_echo,
         pool_pre_ping=True,
         pool_size=2,
         max_overflow=2

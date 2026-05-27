@@ -25,5 +25,5 @@ def strip_ansi_codes(text: str | None) -> str:
     """
     if text is None:
         return ""
-    ansi_escape = re.compile(r'\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])')
+    ansi_escape = re.compile(r'\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])?')
     return ansi_escape.sub('', text)

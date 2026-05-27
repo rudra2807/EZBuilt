@@ -2,7 +2,7 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 import uvicorn
-from datetime import datetime
+import os
 from src.apis.routes_connection import router as connection_router
 from src.apis.routes_requirements import router as requirements_router
 from src.apis.routes_terraform import router as terraform_router
@@ -11,10 +11,12 @@ from src.apis.routes_deployment import router as deployment_router
 
 app = FastAPI(title="EZBuilt API", version="1.0.0")
 
-# CORS middleware for frontend
+_raw_origins = os.getenv("ALLOWED_ORIGINS", "http://localhost:3000")
+allowed_origins = [o.strip() for o in _raw_origins.split(",") if o.strip()]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000"],  # React dev server
+    allow_origins=allowed_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -40,13 +42,9 @@ async def root():
 # ============================================
 
 if __name__ == "__main__":
-    print("🚀 Starting EZBuilt API Server...")
-    print("📍 Server running at: http://localhost:8000")
-    print("📖 API docs at: http://localhost:8000/docs")
-    
     uvicorn.run(
         "main:app",
         host="0.0.0.0",
         port=8000,
-        reload=True  # Auto-reload on code changes (development only)
+        reload=True
     )

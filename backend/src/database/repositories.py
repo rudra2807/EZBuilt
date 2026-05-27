@@ -205,21 +205,6 @@ class TerraformPlanRepository:
         
         return plans
 
-    async def get_user_plans_with_deployments(self, user_id: str) -> List[TerraformPlan]:
-        """Get all plans for a user with eager-loaded deployments"""
-        result = await self.session.execute(
-            select(TerraformPlan)
-            .options(selectinload(TerraformPlan.deployments))
-            .where(TerraformPlan.user_id == user_id)
-            .order_by(TerraformPlan.created_at.desc())
-        )
-        plans = result.scalars().all()
-
-        # Sort deployments within each plan by created_at DESC
-        for plan in plans:
-            plan.deployments.sort(key=lambda d: d.created_at, reverse=True)
-
-        return plans
 
 
 
@@ -233,16 +218,18 @@ class DeploymentRepository:
         self,
         user_id: str,
         terraform_plan_id: uuid.UUID,
-        aws_connection_id: uuid.UUID
+        aws_connection_id: uuid.UUID,
+        operation: str = 'apply'
     ) -> 'Deployment':
         """Create a new deployment record with status STARTED"""
         from .models import Deployment, DeploymentStatus
-        
+
         deployment = Deployment(
             user_id=user_id,
             terraform_plan_id=terraform_plan_id,
             aws_connection_id=aws_connection_id,
-            status=DeploymentStatus.STARTED
+            status=DeploymentStatus.STARTED,
+            operation=operation
         )
         self.session.add(deployment)
         await self.session.commit()
@@ -265,20 +252,23 @@ class DeploymentRepository:
         deployment_id: uuid.UUID,
         status: 'DeploymentStatus',
         output: Optional[str] = None,
-        error_message: Optional[str] = None
+        error_message: Optional[str] = None,
+        operation: Optional[str] = None
     ) -> None:
         """Update deployment status and optional output/error"""
         from .models import Deployment, DeploymentStatus
-        
+
         values = {
             "status": status,
             "updated_at": datetime.now(timezone.utc)
         }
-        
+
         if output is not None:
             values["output"] = output
         if error_message is not None:
             values["error_message"] = error_message
+        if operation is not None:
+            values["operation"] = operation
         
         # Set completed_at for terminal states
         if status in [

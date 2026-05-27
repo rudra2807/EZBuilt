@@ -58,19 +58,29 @@ def validate_deployment_status(deployment: 'Deployment', operation: str) -> tupl
     status = deployment.status
     
     if operation == 'apply':
-        # Apply stream can view any deployment (for viewing logs of completed/failed deployments)
-        # The actual execution will only start if status is STARTED
+        # Apply stream is only valid when deployment is in STARTED status.
+        # RUNNING means another apply is in progress; terminal states cannot be re-applied.
+        valid_apply_statuses = [DeploymentStatus.STARTED]
+        if status not in valid_apply_statuses:
+            return False, f"Cannot stream apply: current status is {status.value}, must be started"
         return True, None
-    
+
     elif operation == 'destroy':
         # Destroy operation requires deployment to be in SUCCESS or DESTROY_FAILED status
         if status not in [DeploymentStatus.SUCCESS, DeploymentStatus.DESTROY_FAILED]:
             return False, f"Cannot destroy deployment: current status is {status.value}, must be success or destroy_failed"
         return True, None
-    
+
     elif operation == 'destroy_stream':
-        # Destroy stream can view any deployment (for viewing logs)
-        # The actual execution will only start if status is STARTED or RUNNING
+        # Destroy stream is only valid when a destroy is actively in progress.
+        # SUCCESS means the apply succeeded but destroy hasn't been initiated via /api/destroy.
+        # FAILED means the apply failed — the deployment cannot be destroyed.
+        valid_destroy_stream_statuses = [
+            DeploymentStatus.STARTED,
+            DeploymentStatus.RUNNING,
+        ]
+        if status not in valid_destroy_stream_statuses:
+            return False, f"Cannot stream destroy: current status is {status.value}, a destroy operation must be initiated first"
         return True, None
     
     # Unknown operation
@@ -362,9 +372,11 @@ async def destroy(
             detail="Another operation is already in progress for this deployment"
         )
     
-    # Update status to STARTED
-    await deployment_repo.update_status(request.deployment_id, DeploymentStatus.STARTED)
-    
+    # Update status to STARTED and mark as destroy operation
+    await deployment_repo.update_status(
+        request.deployment_id, DeploymentStatus.STARTED, operation='destroy'
+    )
+
     # Get AWS connection details
     from sqlalchemy import select
     from src.database.models import AWSIntegration

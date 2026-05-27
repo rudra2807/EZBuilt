@@ -1,10 +1,17 @@
 from fastapi import APIRouter, HTTPException, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
+import os
 from src.services.aws_conn import assume_role, generate_external_id
 from src.utilities.schemas import CFNLinkRequest, RoleArnCallback
 from src.database import get_db, UserRepository, AWSIntegrationRepository, IntegrationStatus
 from datetime import datetime
 
+_CFN_TEMPLATE_URL = os.getenv(
+    "CFN_TEMPLATE_URL",
+    "https://ezbuilt.s3.us-west-1.amazonaws.com/ezbuilt-cross-account-role.yaml",
+)
+_CFN_CALLBACK_URL = os.getenv("CFN_CALLBACK_URL", "https://yourplatform.com/api/cfn-callback")
+_AWS_REGION = os.getenv("AWS_REGION", "us-east-1")
 
 router = APIRouter(prefix="/api", tags=["connections"])
 
@@ -15,26 +22,22 @@ async def generate_cfn_link(request: CFNLinkRequest, db: AsyncSession = Depends(
     """
     user_repo = UserRepository(db)
     integration_repo = AWSIntegrationRepository(db)
-    
+
     # Get or create user
     user = await user_repo.get_by_id(request.user_id)
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
-    
+
     external_id = generate_external_id(str(request.user_id))
-    callback_url = "https://yourplatform.com/api/cfn-callback"
-    
-    # CFN template URL (you need to host this on S3)
-    template_url = "https://ezbuilt.s3.us-west-1.amazonaws.com/ezbuilt-cross-account-role.yaml"
-    
+
     # Generate quick-create link
     cfn_link = (
         f"https://console.aws.amazon.com/cloudformation/home"
-        f"?region=us-east-1#/stacks/quickcreate"
-        f"?templateURL={template_url}"
+        f"?region={_AWS_REGION}#/stacks/quickcreate"
+        f"?templateURL={_CFN_TEMPLATE_URL}"
         f"&stackName=EZBuilt-Access-{external_id[:8]}"
         f"&param_ExternalId={external_id}"
-        f"&param_CallbackUrl={callback_url}"
+        f"&param_CallbackUrl={_CFN_CALLBACK_URL}"
     )
     
     # Save pending connection to database

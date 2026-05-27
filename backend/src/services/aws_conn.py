@@ -1,5 +1,4 @@
 import uuid
-from datetime import datetime
 import boto3
 from sqlalchemy.ext.asyncio import AsyncSession
 from src.database.repositories import AWSIntegrationRepository
@@ -7,15 +6,6 @@ from src.database.repositories import AWSIntegrationRepository
 def generate_external_id(user_id: str) -> str:
     """Generate unique external ID for cross-account access"""
     return f"ezbuilt-{user_id}-{uuid.uuid4().hex[:8]}"
-
-# def save_pending_connection(user_id: str, external_id: str):
-#     """Save pending connection to database"""
-#     connections_db[external_id] = {
-#         'user_id': user_id,
-#         'external_id': external_id,
-#         'status': 'pending',
-#         'created_at': datetime.utcnow().isoformat()
-#     }
 
 async def get_user_by_external_id(external_id: str, db: AsyncSession):
     """Get user by external ID from PostgreSQL"""
@@ -30,20 +20,6 @@ async def get_user_by_external_id(external_id: str, db: AsyncSession):
         'external_id': integration.external_id,
         'roleArn': integration.role_arn
     }
-
-# def save_role_arn(user_id: str, role_arn: str):
-#     """Save role ARN to user record"""
-#     if user_id not in users_db:
-#         users_db[user_id] = {}
-    
-#     users_db[user_id]['role_arn'] = role_arn
-#     users_db[user_id]['connected_at'] = datetime.utcnow().isoformat()
-    
-#     # Update connection status
-#     for external_id, conn in connections_db.items():
-#         if conn['user_id'] == user_id:
-#             connections_db[external_id]['status'] = 'connected'
-#             connections_db[external_id]['role_arn'] = role_arn
 
 async def get_user(user_id: str, db: AsyncSession):
     """Get user's AWS connection from PostgreSQL"""

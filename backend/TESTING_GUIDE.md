@@ -2,20 +2,31 @@
 
 ## Prerequisites
 
-1. **Update DATABASE_URL** in `backend/.env.local`:
+1. **Use Python 3.12 or 3.13 for the backend**:
+
+Python 3.14 is not supported by the pinned `pydantic==2.10.0` dependency.
+
+```bash
+cd backend
+python3.12 -m venv venv
+source venv/bin/activate
+python -m pip install --upgrade pip
+```
+
+2. **Update DATABASE_URL** in `backend/.env.local`:
 
 ```env
 DATABASE_URL=postgresql+asyncpg://postgres:your-password@your-aurora-endpoint.region.rds.amazonaws.com:5432/ezbuilt
 ```
 
-2. **Install dependencies**:
+3. **Install dependencies**:
 
 ```bash
 cd backend
 pip install -r requirements.txt
 ```
 
-3. **Run migrations**:
+4. **Run migrations**:
 
 ```bash
 # Generate initial migration

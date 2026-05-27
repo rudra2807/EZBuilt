@@ -1,6 +1,9 @@
 import uuid
+import logging
 from datetime import datetime
 from typing import List, Optional
+
+logger = logging.getLogger(__name__)
 
 async def get_terraform_plan_from_db(terraform_id: str, db_session):
     """Get terraform plan from RDS and download files from S3"""
@@ -35,7 +38,7 @@ async def get_terraform_plan_from_db(terraform_id: str, db_session):
                     plan.s3_prefix
                 )
             except Exception as e:
-                print(f"Error downloading terraform files from S3: {e}")
+                logger.warning("Error downloading terraform files from S3: %s", e)
     
     # Return dict format compatible with existing code
     return {

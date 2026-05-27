@@ -164,7 +164,7 @@ class TestFullDeployFlow:
 
             # Mock database session
             mock_db = AsyncMock()
-            mock_result = AsyncMock()
+            mock_result = MagicMock()
             mock_result.scalar_one_or_none.return_value = conn
             mock_db.execute = AsyncMock(return_value=mock_result)
 
@@ -256,7 +256,7 @@ class TestFullDeployFlow:
 
             # Mock database session
             mock_db = AsyncMock()
-            mock_result = AsyncMock()
+            mock_result = MagicMock()
             mock_result.scalar_one_or_none.return_value = conn
             mock_db.execute = AsyncMock(return_value=mock_result)
 
@@ -348,7 +348,7 @@ class TestFullDestroyFlow:
 
             # Mock database session
             mock_db = AsyncMock()
-            mock_result = AsyncMock()
+            mock_result = MagicMock()
             mock_result.scalar_one_or_none.return_value = conn
             mock_db.execute = AsyncMock(return_value=mock_result)
 
@@ -488,7 +488,7 @@ class TestConcurrentOperationRejection:
 
             # Mock database session
             mock_db = AsyncMock()
-            mock_result = AsyncMock()
+            mock_result = MagicMock()
             mock_result.scalar_one_or_none.return_value = conn
             mock_db.execute = AsyncMock(return_value=mock_result)
 
@@ -555,7 +555,7 @@ class TestConcurrentOperationRejection:
 
             # Mock database session
             mock_db = AsyncMock()
-            mock_result = AsyncMock()
+            mock_result = MagicMock()
             mock_result.scalar_one_or_none.return_value = conn
             mock_db.execute = AsyncMock(return_value=mock_result)
 
@@ -641,7 +641,7 @@ class TestStatusTransitionValidation:
 
             # Mock database session
             mock_db = AsyncMock()
-            mock_result = AsyncMock()
+            mock_result = MagicMock()
             mock_result.scalar_one_or_none.return_value = conn
             mock_db.execute = AsyncMock(return_value=mock_result)
 
@@ -713,7 +713,7 @@ class TestStatusTransitionValidation:
 
             # Mock database session
             mock_db = AsyncMock()
-            mock_result = AsyncMock()
+            mock_result = MagicMock()
             mock_result.scalar_one_or_none.return_value = conn
             mock_db.execute = AsyncMock(return_value=mock_result)
 
@@ -773,7 +773,7 @@ class TestStatusTransitionValidation:
 
             # Mock database session
             mock_db = AsyncMock()
-            mock_result = AsyncMock()
+            mock_result = MagicMock()
             mock_result.scalar_one_or_none.return_value = conn
             mock_db.execute = AsyncMock(return_value=mock_result)
 

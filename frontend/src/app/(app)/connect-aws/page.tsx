@@ -142,9 +142,6 @@ export default function ConnectAwsPage() {
 
             const data = await res.json();
 
-            // Connection is already saved by the backend API
-            console.log("AWS connection saved successfully by backend");
-
             setSuccessMsg(data.message || "AWS account connected successfully.");
             setPhase("connected");
             router.push("/generate");

@@ -77,6 +77,7 @@ class Deployment(Base):
     terraform_plan_id = Column(UUID(as_uuid=True), ForeignKey("terraform_plans.id", ondelete="CASCADE"), nullable=False, index=True)
     aws_connection_id = Column(UUID(as_uuid=True), ForeignKey("aws_integrations.id", ondelete="SET NULL"), nullable=True, index=True)
     status = Column(SQLEnum(DeploymentStatus), nullable=False, default=DeploymentStatus.STARTED, index=True)
+    operation = Column(String(20), nullable=False, default='apply')
     output = Column(Text, nullable=True)
     error_message = Column(Text, nullable=True)
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), index=True)

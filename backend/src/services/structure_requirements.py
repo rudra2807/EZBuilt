@@ -1,6 +1,7 @@
 import os
 import json
 import re
+import logging
 import boto3
 from botocore.exceptions import ClientError
 from model_instructions.generate_terraform_instruction import instruction_set
@@ -9,10 +10,12 @@ from dotenv import load_dotenv
 # Load environment variables at module level
 load_dotenv(".env.local")
 
+logger = logging.getLogger(__name__)
+
 # Bedrock config: region and model from env, with defaults
 BEDROCK_REGION = os.environ.get("BEDROCK_REGION") or os.environ.get("AWS_REGION") or "us-east-1"
 BEDROCK_MODEL_ID = os.environ.get("BEDROCK_MODEL_ID") or "anthropic.claude-3-5-sonnet-v2:0"
-print(BEDROCK_MODEL_ID)
+logger.debug("Bedrock model: %s", BEDROCK_MODEL_ID)
 
 
 def _get_bedrock_client():
@@ -69,28 +72,18 @@ def _invoke_bedrock_stream(system_text: str, user_text: str, max_retries: int = 
                         chunk_count += 1
                         total_chars += len(text)
                 
-                # Check for stop reason (indicates completion or truncation)
-                if "contentBlockStop" in chunk:
-                    stop_reason = chunk.get("contentBlockStop", {})
-                    print(f"[_invoke_bedrock_stream] Content block stopped: {stop_reason}")
-                
                 if "messageStop" in chunk:
-                    stop_info = chunk.get("messageStop", {})
-                    stop_reason = stop_info.get("stopReason", "unknown")
-                    print(f"[_invoke_bedrock_stream] Message stopped. Reason: {stop_reason}")
+                    stop_reason = chunk.get("messageStop", {}).get("stopReason", "unknown")
                     if stop_reason == "max_tokens":
-                        print("[_invoke_bedrock_stream] WARNING: Response truncated due to max_tokens limit!")
-            
+                        logger.warning("Bedrock response truncated due to max_tokens limit")
+                    else:
+                        logger.debug("Bedrock message stopped: reason=%s", stop_reason)
+
             result = "".join(out)
-            
-            print(f"[_invoke_bedrock_stream] Received {chunk_count} chunks, total length: {len(result)} chars")
-            
-            # Check if response seems complete
-            # For JSON responses, we expect them to end with }
-            if result.strip().endswith('}'):
-                print("[_invoke_bedrock_stream] Response appears complete (ends with })")
-            else:
-                print(f"[_invoke_bedrock_stream] WARNING: Response may be incomplete (ends with: '{result[-50:]}')")
+            logger.debug("Bedrock response: %d chunks, %d chars", chunk_count, len(result))
+
+            if not result.strip().endswith('}'):
+                logger.warning("Bedrock response may be incomplete (tail: %r)", result[-50:])
             
             # Validate we got a non-empty response
             if not result or len(result.strip()) < 10:
@@ -111,20 +104,23 @@ def _invoke_bedrock_stream(system_text: str, user_text: str, max_retries: int = 
             ]
             
             if error_code in retryable_errors and attempt < max_retries - 1:
-                wait_time = (2 ** attempt) + (0.1 * attempt)  # Exponential backoff
-                print(f"[_invoke_bedrock_stream] Retryable error {error_code}, attempt {attempt + 1}/{max_retries}")
-                print(f"[_invoke_bedrock_stream] Waiting {wait_time:.1f}s before retry...")
+                wait_time = min(30.0, (2 ** attempt) + (0.1 * attempt))
+                logger.warning(
+                    "Bedrock retryable error %s (attempt %d/%d), retrying in %.1fs",
+                    error_code, attempt + 1, max_retries, wait_time,
+                )
                 time.sleep(wait_time)
                 continue
             else:
-                # Non-retryable error or max retries reached
                 raise Exception(f"Bedrock API error ({error_code}): {error_message}")
-        
+
         except Exception as e:
             if attempt < max_retries - 1:
-                wait_time = (2 ** attempt) + (0.1 * attempt)
-                print(f"[_invoke_bedrock_stream] Error on attempt {attempt + 1}/{max_retries}: {str(e)}")
-                print(f"[_invoke_bedrock_stream] Waiting {wait_time:.1f}s before retry...")
+                wait_time = min(30.0, (2 ** attempt) + (0.1 * attempt))
+                logger.warning(
+                    "Bedrock error on attempt %d/%d: %s, retrying in %.1fs",
+                    attempt + 1, max_retries, e, wait_time,
+                )
                 time.sleep(wait_time)
                 continue
             else:
@@ -155,41 +151,32 @@ def structure_requirements_instructions():
 
 def structure_requirements(requirements: str) -> str:
     """Structure natural language requirements into JSON using Bedrock"""
-    print(f"[structure_requirements] Starting to structure requirements (length: {len(requirements)} chars)")
+    logger.info("Structuring requirements (%d chars)", len(requirements))
 
     try:
         model_instructions = structure_requirements_instructions()
-        print(f"[structure_requirements] Loaded instructions (length: {len(model_instructions)} chars)")
-
-        print("[structure_requirements] Calling Bedrock API...")
         reqs = _invoke_bedrock_stream(model_instructions, requirements)
-        
-        # Try to parse as JSON to validate structure
+
         try:
             structured_json = _parse_json_with_fallback(reqs, "structured_requirements")
-            
-            # Validate required keys
+
             if 'project_metadata' not in structured_json:
                 raise Exception("Response missing 'project_metadata' key")
             if 'components' not in structured_json:
                 raise Exception("Response missing 'components' key")
-            
-            # Return as JSON string for consistency
-            print(f"[structure_requirements] Completed! Response length: {len(reqs)}")
+
+            logger.info("Requirements structured successfully (%d chars)", len(reqs))
             return json.dumps(structured_json)
-            
+
         except Exception as parse_error:
-            print(f"[structure_requirements] Failed to parse response as JSON: {str(parse_error)}")
-            # If it's not valid JSON, try to return it as-is and let downstream handle it
-            # But log a warning
-            print(f"[structure_requirements] WARNING: Returning unparsed response")
+            logger.warning("Failed to parse structured requirements as JSON: %s — returning raw", parse_error)
             return reqs
 
     except ClientError as e:
-        print(f"[structure_requirements] ERROR: {str(e)}")
+        logger.error("Bedrock ClientError structuring requirements: %s", e)
         raise Exception(f"Error structuring requirements: {str(e)}")
     except Exception as e:
-        print(f"[structure_requirements] ERROR: {str(e)}")
+        logger.error("Error structuring requirements: %s", e)
         raise Exception(f"Error structuring requirements: {str(e)}")
 
 
@@ -271,19 +258,16 @@ def _parse_json_with_fallback(json_str: str, context: str = "") -> dict:
     try:
         return json.loads(json_str)
     except json.JSONDecodeError as e1:
-        print(f"[_parse_json_with_fallback] Strategy 1 (direct parse) failed: {str(e1)}")
-    
-    # Strategy 2: Use ast.literal_eval as a more lenient parser
-    # This handles some Python-style formatting that might slip through
+        logger.debug("JSON strategy 1 (direct) failed: %s", e1)
+
     try:
         import ast
         result = ast.literal_eval(json_str)
         if isinstance(result, dict):
             return result
     except Exception as e2:
-        print(f"[_parse_json_with_fallback] Strategy 2 (ast.literal_eval) failed: {str(e2)}")
-    
-    # Strategy 3: Extract JSON object and try parsing
+        logger.debug("JSON strategy 2 (ast.literal_eval) failed: %s", e2)
+
     try:
         start = json_str.find('{')
         end = json_str.rfind('}')
@@ -291,16 +275,15 @@ def _parse_json_with_fallback(json_str: str, context: str = "") -> dict:
             extracted = json_str[start:end+1]
             return json.loads(extracted)
     except json.JSONDecodeError as e3:
-        print(f"[_parse_json_with_fallback] Strategy 3 (extract and parse) failed: {str(e3)}")
-    
-    # Strategy 4: Try demjson3 if available (most lenient JSON parser)
+        logger.debug("JSON strategy 3 (extract) failed: %s", e3)
+
     try:
         import demjson3
         return demjson3.decode(json_str)
     except ImportError:
-        print("[_parse_json_with_fallback] demjson3 not available, skipping strategy 4")
+        pass
     except Exception as e4:
-        print(f"[_parse_json_with_fallback] Strategy 4 (demjson3) failed: {str(e4)}")
+        logger.debug("JSON strategy 4 (demjson3) failed: %s", e4)
     
     # All strategies failed - provide detailed error
     try:
@@ -331,106 +314,71 @@ def _parse_json_with_fallback(json_str: str, context: str = "") -> dict:
 
 
 def generate_terraform_code(structured_requirements: str) -> dict:
-    """Generate Terraform code from structured requirements using Bedrock
-    
+    """Generate Terraform code from structured requirements using Bedrock.
+
     Returns:
-        dict: Dictionary with 'files' key containing terraform files
-              e.g., {'files': {'main.tf': '...', 'variables.tf': '...', 'outputs.tf': '...'}}
+        dict: {'files': {'main.tf': '...', 'variables.tf': '...', 'outputs.tf': '...'}}
     """
-    print(f"[generate_terraform_code] Starting generation (input length: {len(structured_requirements)} chars)")
+    logger.info("Generating Terraform code (%d chars input)", len(structured_requirements))
 
     try:
         instructions = instruction_set(
-            json.dumps(structured_requirements, indent=2) if isinstance(structured_requirements, dict) 
+            json.dumps(structured_requirements, indent=2) if isinstance(structured_requirements, dict)
             else structured_requirements
         )
-        print(f"[generate_terraform_code] Generated instructions (length: {len(instructions)} chars)")
-
-        print("[generate_terraform_code] Calling Bedrock API...")
         tf_code_str = _invoke_bedrock_stream(instructions, structured_requirements)
 
-        print(f"[generate_terraform_code] Received response (length: {len(tf_code_str)} chars)")
-        
-        # Use the robust JSON parser
         try:
             terraform_output = _parse_json_with_fallback(tf_code_str, "terraform_code")
-            print("[generate_terraform_code] Successfully parsed JSON response")
         except Exception as parse_error:
-            print(f"[generate_terraform_code] JSON parsing failed: {str(parse_error)}")
-            
-            # Save the problematic response for debugging
-            import tempfile
-            import datetime
+            import tempfile, datetime
             timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
             debug_file = os.path.join(tempfile.gettempdir(), f"ezbuilt_failed_response_{timestamp}.txt")
             try:
                 with open(debug_file, 'w', encoding='utf-8') as f:
-                    f.write("=== BEDROCK RESPONSE ===\n")
                     f.write(tf_code_str)
-                    f.write("\n\n=== ERROR ===\n")
-                    f.write(str(parse_error))
-                print(f"[generate_terraform_code] Saved problematic response to: {debug_file}")
-            except Exception as save_error:
-                print(f"[generate_terraform_code] Failed to save debug file: {str(save_error)}")
-            
+                    f.write(f"\n\n--- ERROR ---\n{parse_error}")
+                logger.warning("Saved unparseable Bedrock response to %s", debug_file)
+            except Exception:
+                pass
             raise
 
-        # Validate response structure
         if 'files' not in terraform_output:
-            raise Exception(
-                "Response missing 'files' key. "
-                "The LLM did not return the expected JSON structure. "
-                "Expected: {\"files\": {\"main.tf\": \"...\", ...}}"
-            )
-        
+            raise Exception("Response missing 'files' key")
+
         files = terraform_output['files']
-        
+
         if 'main.tf' not in files:
-            raise Exception(
-                "Response missing 'main.tf' file. "
-                "The LLM must generate at least a main.tf file."
-            )
-        
-        # Validate that main.tf is not empty
+            raise Exception("Response missing 'main.tf' file")
+
         if not files['main.tf'] or len(files['main.tf'].strip()) < 10:
-            raise Exception(
-                "Generated main.tf is empty or too short. "
-                "The LLM did not generate valid Terraform code."
-            )
-        
-        # Create empty files for missing optional files
+            raise Exception("Generated main.tf is empty or too short")
+
         if 'variables.tf' not in files:
-            print("[generate_terraform_code] WARNING: Response missing 'variables.tf', creating empty file")
+            logger.warning("LLM omitted variables.tf — using empty placeholder")
             files['variables.tf'] = "# Variables will be defined here\n"
-        
+
         if 'outputs.tf' not in files:
-            print("[generate_terraform_code] WARNING: Response missing 'outputs.tf', creating empty file")
+            logger.warning("LLM omitted outputs.tf — using empty placeholder")
             files['outputs.tf'] = "# Outputs will be defined here\n"
-        
-        # Validate that files contain valid-looking Terraform code
+
         for filename, content in files.items():
-            if filename.endswith('.tf'):
-                # Basic sanity check - Terraform files should contain certain keywords
-                if len(content) > 50:  # Only check non-trivial files
-                    has_terraform_syntax = any(keyword in content for keyword in [
-                        'resource', 'data', 'variable', 'output', 'provider', 'terraform', 'module'
-                    ])
-                    if not has_terraform_syntax:
-                        print(f"[generate_terraform_code] WARNING: {filename} may not contain valid Terraform syntax")
-        
-        print(f"[generate_terraform_code] Completed! Generated {len(files)} files")
-        
-        # Log file sizes for debugging
-        for filename, content in files.items():
-            print(f"[generate_terraform_code]   - {filename}: {len(content)} chars")
-        
+            if filename.endswith('.tf') and len(content) > 50:
+                has_syntax = any(kw in content for kw in [
+                    'resource', 'data', 'variable', 'output', 'provider', 'terraform', 'module'
+                ])
+                if not has_syntax:
+                    logger.warning("%s may not contain valid Terraform syntax", filename)
+
+        logger.info("Terraform generation complete: %d files %s",
+                    len(files), {k: len(v) for k, v in files.items()})
         return terraform_output
 
     except ClientError as e:
-        print(f"[generate_terraform_code] Bedrock API ERROR: {str(e)}")
+        logger.error("Bedrock ClientError generating Terraform: %s", e)
         raise Exception(f"Error calling Bedrock API: {str(e)}")
     except Exception as e:
-        print(f"[generate_terraform_code] ERROR: {str(e)}")
+        logger.error("Error generating Terraform code: %s", e)
         raise Exception(f"Error generating Terraform code: {str(e)}")
 
 

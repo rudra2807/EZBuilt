@@ -44,6 +44,7 @@ async def get_terraform_plan_endpoint(
             latest_deployment = {
                 "id": str(deployment.id),
                 "status": deployment.status.value,
+                "operation": getattr(deployment, "operation", "apply") or "apply",
                 "output": deployment.output,
                 "error_message": deployment.error_message,
                 "created_at": deployment.created_at.isoformat() if deployment.created_at else None,

@@ -351,6 +351,16 @@ export default function PreviewPage() {
                                 )}
                             </div>
 
+                            {/* Validation Warning */}
+                            {plan.validation && !plan.validation.valid && (
+                                <div className="rounded-2xl border border-amber-500/60 bg-amber-500/10 px-4 py-3 text-xs text-amber-100">
+                                    <p className="font-medium mb-1">Terraform validate reported errors.</p>
+                                    <pre className="whitespace-pre-wrap break-words text-[11px]">
+                                        {plan.validation.errors || "Validator returned no error message."}
+                                    </pre>
+                                </div>
+                            )}
+
                             {/* AWS Connection */}
                             <div className="rounded-3xl border border-slate-800 bg-slate-900/80 p-5 space-y-3">
                                 <h2 className="text-sm font-semibold text-slate-200">AWS Connection</h2>
@@ -370,7 +380,7 @@ export default function PreviewPage() {
                                     </select>
                                 ) : (
                                     <ConnectionEmptyState
-                                        onConnect={() => router.push('/aws-integration')}
+                                        onConnect={() => router.push('/connect-aws')}
                                     />
                                 )}
                             </div>

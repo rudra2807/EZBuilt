@@ -114,17 +114,13 @@ export default function DeployPage() {
             onEvent: (data: SSEEvent) => {
                 switch (data.type) {
                     case 'status':
-                        // Optional: could show status messages
-                        console.log('Status:', data.message);
                         break;
 
                     case 'init_start':
-                        console.log('Terraform init starting...');
                         break;
 
                     case 'apply_start':
                     case 'destroy_start':
-                        console.log(`Terraform ${operation} starting...`);
                         break;
 
                     case 'output':
@@ -204,7 +200,6 @@ export default function DeployPage() {
                     // Use latest_deployment from the API response
                     if (loaded.latest_deployment) {
                         setDeploymentId(loaded.latest_deployment.id);
-                        console.log("Deployment status: " + loaded.latest_deployment.status)
                         setDeploymentStatus(loaded.latest_deployment.status);
                         if (loaded.latest_deployment.error_message) {
                             setDeploymentError(loaded.latest_deployment.error_message);
@@ -212,7 +207,7 @@ export default function DeployPage() {
 
                         // If deployment is still running, reconnect to SSE stream
                         if (loaded.latest_deployment.status === 'running' || loaded.latest_deployment.status === 'started') {
-                            const op = loaded.latest_deployment.status.includes('destroy') ? 'destroy' : 'apply';
+                            const op: 'apply' | 'destroy' = loaded.latest_deployment.operation === 'destroy' ? 'destroy' : 'apply';
                             setOperation(op);
                             const url = `${API_BASE_URL}/api/deployment-stream?deployment_id=${loaded.latest_deployment.id}&operation=${op}&user_id=${encodeURIComponent(userId || '')}`;
                             setStreamUrl(url);
@@ -271,8 +266,6 @@ export default function DeployPage() {
 
             const data = await res.json();
             const depId = data.deployment_id as string;
-            console.log(data.message);
-
             setDeploymentId(depId);
             setDeploymentStatus(data.status || "started");
 
@@ -397,16 +390,6 @@ export default function DeployPage() {
         !!deploymentId &&
         deploymentStatus === 'success' &&
         !startingDestroy;
-
-    // Debug logging
-    console.log('Button state debug:', {
-        deploymentId,
-        deploymentStatus,
-        canDeploy,
-        canDestroy,
-        hasDeploymentId: !!deploymentId,
-        statusCheck: ['destroyed', 'destroy_failed', 'failed', 'rolled_back', 'rollback_failed'].includes(deploymentStatus || '')
-    });
 
     // Keyboard shortcuts
     useCommonShortcuts({

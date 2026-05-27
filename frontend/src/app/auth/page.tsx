@@ -13,7 +13,6 @@ function AuthPageContent() {
     // Redirect if already signed in
     useEffect(() => {
         if (!loading && user) {
-            console.log("user exists: " + user)
             router.replace("/connect-aws");
         }
     }, [loading, user, router]);

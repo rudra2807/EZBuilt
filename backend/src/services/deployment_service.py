@@ -26,6 +26,31 @@ from src.utilities.text_utils import strip_ansi_codes
 # Configure logging
 logger = logging.getLogger(__name__)
 
+_MAX_STATE_UPLOAD_RETRIES = 3
+
+
+def _upload_tfstate_with_retry(bucket: str, s3_prefix: str, tfstate_path: str, deployment_id) -> None:
+    """Upload terraform.tfstate to S3 with up to _MAX_STATE_UPLOAD_RETRIES attempts."""
+    import time
+    from src.services.s3_service import upload_terraform_files
+
+    with open(tfstate_path, 'r') as f:
+        content = f.read()
+
+    for attempt in range(_MAX_STATE_UPLOAD_RETRIES):
+        try:
+            upload_terraform_files(bucket=bucket, prefix=s3_prefix, files={"terraform.tfstate": content})
+            logger.info("Uploaded terraform.tfstate (attempt %d) for deployment %s", attempt + 1, deployment_id)
+            return
+        except Exception as e:
+            if attempt < _MAX_STATE_UPLOAD_RETRIES - 1:
+                wait = 2 ** attempt
+                logger.warning("tfstate upload attempt %d failed: %s — retrying in %ds", attempt + 1, e, wait)
+                time.sleep(wait)
+            else:
+                logger.error("tfstate upload failed after %d attempts for deployment %s: %s",
+                             _MAX_STATE_UPLOAD_RETRIES, deployment_id, e)
+
 
 async def execute_terraform_apply(
     deployment_id: uuid.UUID,
@@ -215,37 +240,7 @@ async def execute_terraform_apply(
             # Upload terraform.tfstate to S3 for future destroy operations
             tfstate_path = os.path.join(tmp_dir, "terraform.tfstate")
             if os.path.exists(tfstate_path):
-                try:
-                    logger.info(
-                        f"Uploading terraform.tfstate to S3",
-                        extra={
-                            "deployment_id": str(deployment_id),
-                            "s3_prefix": s3_prefix
-                        }
-                    )
-                    with open(tfstate_path, 'r') as f:
-                        tfstate_content = f.read()
-                    
-                    from src.services.s3_service import upload_terraform_files
-                    upload_terraform_files(
-                        bucket=bucket,
-                        prefix=s3_prefix,
-                        files={"terraform.tfstate": tfstate_content}
-                    )
-                    logger.info(
-                        f"Successfully uploaded terraform.tfstate",
-                        extra={"deployment_id": str(deployment_id)}
-                    )
-                except Exception as state_upload_error:
-                    logger.error(
-                        f"Failed to upload terraform.tfstate: {str(state_upload_error)}",
-                        extra={
-                            "deployment_id": str(deployment_id),
-                            "error": str(state_upload_error)
-                        }
-                    )
-                    # Don't fail the deployment if state upload fails
-                    # The deployment was successful, we just couldn't save the state
+                _upload_tfstate_with_retry(bucket, s3_prefix, tfstate_path, deployment_id)
             
             await repo.update_status(
                 deployment_id,
@@ -315,39 +310,9 @@ async def execute_terraform_apply(
                     )
                     
                     # Upload clean terraform.tfstate to S3 after successful rollback
-                    # This prevents stale state from affecting future deployments
                     tfstate_path = os.path.join(tmp_dir, "terraform.tfstate")
                     if os.path.exists(tfstate_path):
-                        try:
-                            logger.info(
-                                f"Uploading clean terraform.tfstate to S3 after rollback",
-                                extra={
-                                    "deployment_id": str(deployment_id),
-                                    "s3_prefix": s3_prefix
-                                }
-                            )
-                            with open(tfstate_path, 'r') as f:
-                                tfstate_content = f.read()
-                            
-                            from src.services.s3_service import upload_terraform_files
-                            upload_terraform_files(
-                                bucket=bucket,
-                                prefix=s3_prefix,
-                                files={"terraform.tfstate": tfstate_content}
-                            )
-                            logger.info(
-                                f"Successfully uploaded clean terraform.tfstate after rollback",
-                                extra={"deployment_id": str(deployment_id)}
-                            )
-                        except Exception as state_upload_error:
-                            logger.error(
-                                f"Failed to upload clean terraform.tfstate after rollback: {str(state_upload_error)}",
-                                extra={
-                                    "deployment_id": str(deployment_id),
-                                    "error": str(state_upload_error)
-                                }
-                            )
-                            # Don't fail the rollback if state upload fails
+                        _upload_tfstate_with_retry(bucket, s3_prefix, tfstate_path, deployment_id)
                     
                     await repo.update_status(
                         deployment_id,

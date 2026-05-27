@@ -220,7 +220,7 @@ def test_destroy_on_success_deployment_continues_to_work():
 
     # Create mock database session
     mock_db = AsyncMock()
-    mock_result = AsyncMock()
+    mock_result = MagicMock()
     mock_result.scalar_one_or_none.return_value = conn
     mock_db.execute = AsyncMock(return_value=mock_result)
 
@@ -285,7 +285,7 @@ def test_stream_apply_on_started_deployment_continues_to_work():
 
     # Create mock database session
     mock_db = AsyncMock()
-    mock_result = AsyncMock()
+    mock_result = MagicMock()
     mock_result.scalar_one_or_none.return_value = conn
     mock_db.execute = AsyncMock(return_value=mock_result)
 
@@ -359,7 +359,7 @@ def test_stream_destroy_on_started_deployment_continues_to_work():
 
     # Create mock database session
     mock_db = AsyncMock()
-    mock_result = AsyncMock()
+    mock_result = MagicMock()
     mock_result.scalar_one_or_none.return_value = conn
     mock_db.execute = AsyncMock(return_value=mock_result)
 
@@ -432,7 +432,7 @@ def test_concurrent_operations_on_different_deployments_continue_to_work():
 
     # Create mock database session
     mock_db = AsyncMock()
-    mock_result = AsyncMock()
+    mock_result = MagicMock()
     mock_result.scalar_one_or_none.return_value = conn
     mock_db.execute = AsyncMock(return_value=mock_result)
 
@@ -453,6 +453,7 @@ def test_concurrent_operations_on_different_deployments_continue_to_work():
 
         mock_deploy_repo = AsyncMock()
         mock_deploy_repo.create.return_value = new_deployment_a
+        mock_deploy_repo.get_running_deployments_for_plan = AsyncMock(return_value=[])
         MockDeployRepo.return_value = mock_deploy_repo
 
         client = _make_client(mock_db)
@@ -508,7 +509,7 @@ def test_property_destroy_on_success_always_succeeds(status):
 
     # Create mock database session
     mock_db = AsyncMock()
-    mock_result = AsyncMock()
+    mock_result = MagicMock()
     mock_result.scalar_one_or_none.return_value = conn
     mock_db.execute = AsyncMock(return_value=mock_result)
 
@@ -572,7 +573,7 @@ def test_property_deploy_with_no_conflicts_always_succeeds(status):
 
     # Create mock database session
     mock_db = AsyncMock()
-    mock_result = AsyncMock()
+    mock_result = MagicMock()
     mock_result.scalar_one_or_none.return_value = conn
     mock_db.execute = AsyncMock(return_value=mock_result)
 
@@ -592,6 +593,7 @@ def test_property_deploy_with_no_conflicts_always_succeeds(status):
 
         mock_deploy_repo = AsyncMock()
         mock_deploy_repo.create.return_value = new_deployment
+        mock_deploy_repo.get_running_deployments_for_plan = AsyncMock(return_value=[])
         MockDeployRepo.return_value = mock_deploy_repo
 
         client = _make_client(mock_db)

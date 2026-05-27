@@ -52,10 +52,6 @@ export default function GenerateTerraformPage() {
         },
     ];
 
-    useEffect(() => {
-        console.log("Auth loading:", authLoading, "User ID:", userId);
-        console.log(terraformId)
-    }, [authLoading, userId]);
 
     const handleUseExample = (text: string) => {
         setRequirements(text);

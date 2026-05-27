@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 
+const isProduction = process.env.NODE_ENV === "production";
+
 function basicAuth(clientId: string, clientSecret: string) {
   const raw = `${clientId}:${clientSecret}`;
   return Buffer.from(raw).toString("base64");
@@ -76,20 +78,20 @@ export async function GET(req: NextRequest) {
   res.cookies.set("access_token", data.access_token, {
     httpOnly: true,
     sameSite: "lax",
-    secure: false, // set true in production https
+    secure: isProduction, // set true in production https
     path: "/",
   });
   res.cookies.set("id_token", data.id_token, {
     httpOnly: true,
     sameSite: "lax",
-    secure: false,
+    secure: isProduction,
     path: "/",
   });
   if (data.refresh_token) {
     res.cookies.set("refresh_token", data.refresh_token, {
       httpOnly: true,
       sameSite: "lax",
-      secure: false,
+      secure: isProduction,
       path: "/",
     });
   }

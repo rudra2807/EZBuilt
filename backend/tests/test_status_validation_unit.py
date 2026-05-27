@@ -232,7 +232,7 @@ class TestDeployEndpoint:
 
             # Mock the direct query for AWS connection by ID
             mock_db = AsyncMock()
-            mock_result = AsyncMock()
+            mock_result = MagicMock()
             mock_result.scalar_one_or_none.return_value = conn
             mock_db.execute = AsyncMock(return_value=mock_result)
             
@@ -301,7 +301,7 @@ class TestDeployEndpoint:
             
             # Create mock database session that returns AWS connection
             mock_db = AsyncMock()
-            mock_result = AsyncMock()
+            mock_result = MagicMock()
             mock_result.scalar_one_or_none.return_value = conn
             mock_db.execute = AsyncMock(return_value=mock_result)
 
@@ -446,7 +446,7 @@ class TestDestroyEndpoint:
             
             # Create mock database session that returns AWS connection
             mock_db = AsyncMock()
-            mock_result = AsyncMock()
+            mock_result = MagicMock()
             mock_result.scalar_one_or_none.return_value = conn
             mock_db.execute = AsyncMock(return_value=mock_result)
 
@@ -517,7 +517,7 @@ class TestDeploymentStreamEndpoint:
             
             # Create mock database session that returns AWS connection
             mock_db = AsyncMock()
-            mock_result = AsyncMock()
+            mock_result = MagicMock()
             mock_result.scalar_one_or_none.return_value = conn
             mock_db.execute = AsyncMock(return_value=mock_result)
 
@@ -567,7 +567,7 @@ class TestDeploymentStreamEndpoint:
 
             # Mock AWS connection query
             mock_session = AsyncMock()
-            mock_result = AsyncMock()
+            mock_result = MagicMock()
             mock_result.scalar_one_or_none.return_value = conn
             mock_session.execute.return_value = mock_result
 
@@ -630,7 +630,7 @@ class TestDeploymentStreamEndpoint:
             
             # Create mock database session that returns AWS connection
             mock_db = AsyncMock()
-            mock_result = AsyncMock()
+            mock_result = MagicMock()
             mock_result.scalar_one_or_none.return_value = conn
             mock_db.execute = AsyncMock(return_value=mock_result)
 
@@ -680,7 +680,7 @@ class TestDeploymentStreamEndpoint:
 
             # Mock AWS connection query
             mock_session = AsyncMock()
-            mock_result = AsyncMock()
+            mock_result = MagicMock()
             mock_result.scalar_one_or_none.return_value = conn
             mock_session.execute.return_value = mock_result
 

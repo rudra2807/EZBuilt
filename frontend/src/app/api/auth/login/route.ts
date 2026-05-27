@@ -11,7 +11,5 @@ export async function GET() {
   url.searchParams.set("scope", "openid profile");
   url.searchParams.set("redirect_uri", redirectUri);
 
-  console.log("Redirecting to:", url.toString());
-
   return NextResponse.redirect(url.toString());
 }
